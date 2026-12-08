@@ -8,16 +8,22 @@ publish = false
 
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
+hex = "0.4.3"
+# Bundled SQLite: the same SQLite version is compiled into the binary on every platform.
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+scraper = "0.29.0"
+sha2 = "0.11.3"
+thiserror = "2.0.21"
+url = "2.5.9"
 
 # M0 pins the portability-critical crates here so tests/portability.rs proves they build and
 # work on Linux and Apple Silicon macOS. Each one moves to [dependencies], with these exact
 # features, in the milestone that first uses it: directories (M1), rusqlite + reqwest (M2).
 [dev-dependencies]
 directories = "6.0.0"
+proptest = "1.12.0"
 # Pure-Rust TLS (rustls) only: identical HTTPS behavior on Linux and macOS, no OpenSSL.
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "json", "rustls"] }
-# Bundled SQLite: the same SQLite version is compiled into the binary on every platform.
-rusqlite = { version = "0.43.0", features = ["bundled"] }
 tempfile = "3.27.0"
 
 [lints.rust]
