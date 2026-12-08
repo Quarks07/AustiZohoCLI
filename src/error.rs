@@ -6,9 +6,13 @@ use serde::Serialize;
 use thiserror::Error;
 
 use crate::config::ConfigError;
+use crate::crawler::error::CrawlError;
 use crate::logging::LogFilterError;
 use crate::ollama::OllamaError;
 use crate::output::{self, OutputMode};
+use crate::retrieval::embedder::EmbedError;
+use crate::services::lock::LockError;
+use crate::storage::StorageError;
 
 /// Top-level application error mapped to process exit codes and output formats.
 #[derive(Debug, Error)]
@@ -25,6 +29,21 @@ pub enum AppError {
     #[error(transparent)]
     Io(#[from] io::Error),
 
+    #[error(transparent)]
+    Storage(#[from] StorageError),
+
+    #[error(transparent)]
+    Lock(#[from] LockError),
+
+    #[error(transparent)]
+    Crawl(#[from] CrawlError),
+
+    #[error(transparent)]
+    Embed(#[from] EmbedError),
+
+    #[error("{what} {id} not found")]
+    NotFound { what: &'static str, id: i64 },
+
     #[error("`s247 {command}` is not implemented yet (planned for {milestone})")]
     NotImplemented {
         command: &'static str,
@@ -37,9 +56,15 @@ impl AppError {
     pub fn exit_code(&self) -> ExitCode {
         match self {
             Self::NotImplemented { .. } => ExitCode::from(3),
-            Self::Config(_) | Self::LogFilter(_) | Self::Ollama(_) | Self::Io(_) => {
-                ExitCode::from(1)
-            }
+            Self::Config(_)
+            | Self::LogFilter(_)
+            | Self::Ollama(_)
+            | Self::Io(_)
+            | Self::Storage(_)
+            | Self::Lock(_)
+            | Self::Crawl(_)
+            | Self::Embed(_)
+            | Self::NotFound { .. } => ExitCode::from(1),
         }
     }
 
@@ -49,6 +74,11 @@ impl AppError {
             Self::Config(_) | Self::LogFilter(_) => "config",
             Self::Ollama(_) => "ollama",
             Self::Io(_) => "io",
+            Self::Storage(_) => "storage",
+            Self::Lock(_) => "busy",
+            Self::Crawl(_) => "crawl",
+            Self::Embed(_) => "embedding",
+            Self::NotFound { .. } => "not_found",
             Self::NotImplemented { .. } => "not_implemented",
         }
     }

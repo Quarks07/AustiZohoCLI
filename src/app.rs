@@ -36,28 +36,25 @@ pub fn dispatch(cli: Cli, env: &EnvSnapshot) -> Result<String, AppError> {
                 }
             }
         },
-        Command::Update(_) => Err(AppError::NotImplemented {
-            command: "update",
-            milestone: "M2",
-        }),
-        Command::Docs(docs_args) => match docs_args.command {
-            DocsCommand::List(_) => Err(AppError::NotImplemented {
-                command: "docs list",
-                milestone: "M2",
-            }),
-            DocsCommand::Show(_) => Err(AppError::NotImplemented {
-                command: "docs show",
-                milestone: "M2",
-            }),
-        },
-        Command::Index(_) => Err(AppError::NotImplemented {
-            command: "index",
-            milestone: "M3",
-        }),
-        Command::Search(_) => Err(AppError::NotImplemented {
-            command: "search",
-            milestone: "M3",
-        }),
+        Command::Update(args) => {
+            let cfg = config::load(&overrides, env)?;
+            services::update::run(&cfg, &args, mode)
+        }
+        Command::Docs(docs_args) => {
+            let cfg = config::load(&overrides, env)?;
+            match docs_args.command {
+                DocsCommand::List(args) => services::docs::list(&cfg, &args, mode),
+                DocsCommand::Show(args) => services::docs::show(&cfg, &args, mode),
+            }
+        }
+        Command::Index(args) => {
+            let cfg = config::load(&overrides, env)?;
+            services::index::run(&cfg, &args, mode)
+        }
+        Command::Search(args) => {
+            let cfg = config::load(&overrides, env)?;
+            services::search::run(&cfg, &args, mode)
+        }
         Command::Ask(_) => Err(AppError::NotImplemented {
             command: "ask",
             milestone: "M4",
