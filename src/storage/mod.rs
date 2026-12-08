@@ -1,6 +1,7 @@
 //! SQLite connection setup, migrations, and repository APIs.
 
 pub mod documents;
+pub mod embeddings;
 pub mod migrations;
 pub mod runs;
 

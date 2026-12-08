@@ -23,8 +23,8 @@ Run `./target/release/s247`:
 - `s247 update`: Crawl and refresh approved Site24x7 documentation (M2).
 - `s247 docs list`: List locally stored documentation pages (M2).
 - `s247 docs show <id>`: Show one stored document (M2).
-- `s247 index`: Generate embeddings for indexed documentation chunks (M3).
-- `s247 search "<query>"`: Search indexed documentation semantically (M3).
+- `s247 index`: Generate embeddings for indexed documentation chunks (for example `s247 index --dry-run`).
+- `s247 search "<query>"`: Search indexed documentation semantically (for example `s247 search "alert settings" --top-k 5`).
 - `s247 ask "<question>"`: Answer a question grounded in indexed documentation (M4).
 - `s247 explain "<topic>"`: Explain a Site24x7 feature from indexed documentation (M5).
 - `s247 chat`: Start an interactive documentation chat session (M5).
