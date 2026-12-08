@@ -130,14 +130,17 @@ fn render_human(query: &str, model: &str, threshold: Option<f64>, hits: &[Search
     );
 
     for (idx, hit) in hits.iter().enumerate() {
-        if hit.section_path == hit.title || hit.section_path.is_empty() {
-            let _ = writeln!(out, "{}. [{:.3}] {}", hit.rank, hit.score, hit.title);
-        } else {
-            let _ = writeln!(
-                out,
-                "{}. [{:.3}] {} \u{2014} {}",
-                hit.rank, hit.score, hit.title, hit.section_path
-            );
+        match crate::rag::render::display_section(&hit.title, &hit.section_path) {
+            Some(section) => {
+                let _ = writeln!(
+                    out,
+                    "{}. [{:.3}] {} \u{2014} {}",
+                    hit.rank, hit.score, hit.title, section
+                );
+            }
+            None => {
+                let _ = writeln!(out, "{}. [{:.3}] {}", hit.rank, hit.score, hit.title);
+            }
         }
         let _ = writeln!(out, "   {}", hit.url);
         let _ = writeln!(out, "   {}", make_snippet(&hit.content, SNIPPET_MAX_CHARS));
@@ -151,7 +154,8 @@ fn render_human(query: &str, model: &str, threshold: Option<f64>, hits: &[Search
 
 #[cfg(test)]
 mod tests {
-    use super::make_snippet;
+    use super::{make_snippet, render_human};
+    use crate::retrieval::search::SearchHit;
 
     #[test]
     fn snippet_collapses_whitespace_and_truncates_on_char_boundary() {
@@ -161,5 +165,26 @@ mod tests {
         let cut = make_snippet(&unicode, 200);
         assert!(cut.ends_with('…'));
         assert_eq!(cut.chars().count(), 200);
+    }
+
+    #[test]
+    fn render_human_uses_display_section_trimming() {
+        let hits = vec![SearchHit {
+            rank: 1,
+            score: 0.912,
+            document_id: 1,
+            chunk_id: 1,
+            stable_chunk_id: "c1".to_owned(),
+            title: "How to install the Windows Full-stack agent".to_owned(),
+            section_path: "How to install the Windows Full-stack agent > Installation steps"
+                .to_owned(),
+            url: "https://www.site24x7.com/help/server/windows-agent.html".to_owned(),
+            content: "Run the installer.".to_owned(),
+        }];
+
+        let rendered = render_human("windows agent", "nomic-embed-text", None, &hits);
+        assert!(rendered.contains(
+            "1. [0.912] How to install the Windows Full-stack agent — Installation steps\n"
+        ));
     }
 }

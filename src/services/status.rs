@@ -9,6 +9,8 @@ use crate::config::{ConfigFileInfo, ConfigFileState, ConfigReport};
 use crate::ollama::{
     DEFAULT_OLLAMA_URL, ModelInfo, OllamaClient, OllamaError, Timeouts, has_model,
 };
+use crate::services::runtime;
+use crate::storage::{documents, embeddings, runs};
 
 /// Operational status of an individual component in `s247 status`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -112,6 +114,40 @@ pub struct StatusComponent {
     pub milestone: Option<String>,
 }
 
+/// Document counts by lifecycle status in [`KnowledgeBase`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DocumentCounts {
+    pub active: u64,
+    pub missing: u64,
+    pub disallowed: u64,
+}
+
+/// Summary of the most recent crawl run in [`KnowledgeBase`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LastRunInfo {
+    pub id: i64,
+    pub status: String,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+    pub visited: u64,
+}
+
+/// Read-only summary of the SQLite knowledge base and embedding index.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct KnowledgeBase {
+    pub documents: DocumentCounts,
+    pub chunks: u64,
+    pub embedded_current: u64,
+    pub embedding_model: String,
+    pub last_run: Option<LastRunInfo>,
+}
+
+enum KnowledgeBaseProbe {
+    NotCreated,
+    Ready(KnowledgeBase),
+    Error(String),
+}
+
 /// Full status report for `s247 status` (human and JSON).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StatusReport {
@@ -119,6 +155,7 @@ pub struct StatusReport {
     pub platform: PlatformInfo,
     pub config_file: ConfigFileInfo,
     pub data_dir: DataDirStatus,
+    pub knowledge_base: Option<KnowledgeBase>,
     pub components: Vec<StatusComponent>,
     pub setup_steps: Vec<String>,
     pub ready: bool,
@@ -183,6 +220,8 @@ pub fn build_report(config_report: &ConfigReport, os: Os, probe: &OllamaProbe) -
     let url = config_report.endpoint.as_str();
     let embedding_name = &config_report.config.ollama.embedding_model;
     let chat_name = &config_report.config.ollama.chat_model;
+    let db_path = &config_report.paths.db_path;
+    let kb_probe = inspect_knowledge_base(config_report, embedding_name);
 
     let config_detail = match config_report.config_file.state {
         ConfigFileState::NotFound => "defaults".to_owned(),
@@ -218,10 +257,126 @@ pub fn build_report(config_report: &ConfigReport, os: Os, probe: &OllamaProbe) -
         });
     }
 
-    let setup_steps = setup_steps(os, probe, &missing, url);
+    let (db_state, db_detail) = match &kb_probe {
+        KnowledgeBaseProbe::NotCreated => (
+            ComponentState::Configured,
+            format!("{} (not created yet)", db_path.display()),
+        ),
+        KnowledgeBaseProbe::Ready(kb) => {
+            let state = if kb.documents.active == 0 {
+                ComponentState::Configured
+            } else {
+                ComponentState::Operational
+            };
+            let detail = format!(
+                "{}: {} active documents, {} chunks",
+                db_path.display(),
+                kb.documents.active,
+                kb.chunks
+            );
+            (state, detail)
+        }
+        KnowledgeBaseProbe::Error(err) => (
+            ComponentState::Unavailable,
+            format!("{}: {err}", db_path.display()),
+        ),
+    };
+
+    let (update_state, update_detail) = match &kb_probe {
+        KnowledgeBaseProbe::NotCreated => (ComponentState::Operational, "never run".to_owned()),
+        KnowledgeBaseProbe::Ready(kb) => {
+            let detail = match &kb.last_run {
+                Some(run) => {
+                    let ts = run.finished_at.as_deref().unwrap_or(&run.started_at);
+                    format!(
+                        "last run #{} {} at {ts}, {} pages",
+                        run.id, run.status, run.visited
+                    )
+                }
+                None => "never run".to_owned(),
+            };
+            (ComponentState::Operational, detail)
+        }
+        KnowledgeBaseProbe::Error(_) => (
+            ComponentState::Unavailable,
+            "database unavailable".to_owned(),
+        ),
+    };
+
+    let (active_docs, active_chunks, embedded_current, db_errored) = match &kb_probe {
+        KnowledgeBaseProbe::NotCreated => (0, 0, 0, false),
+        KnowledgeBaseProbe::Ready(kb) => {
+            (kb.documents.active, kb.chunks, kb.embedded_current, false)
+        }
+        KnowledgeBaseProbe::Error(_) => (0, 0, 0, true),
+    };
+
+    let (search_state, search_detail) = if embed_state != ComponentState::Available {
+        (
+            ComponentState::Unavailable,
+            "needs the embedding model".to_owned(),
+        )
+    } else if db_errored {
+        (
+            ComponentState::Unavailable,
+            "database unavailable".to_owned(),
+        )
+    } else if active_chunks == 0 || embedded_current == 0 {
+        (ComponentState::Configured, "nothing indexed yet".to_owned())
+    } else if embedded_current < active_chunks {
+        (
+            ComponentState::Available,
+            format!(
+                "{embedded_current}/{active_chunks} chunks embedded; run `s247 index` to finish"
+            ),
+        )
+    } else {
+        (
+            ComponentState::Operational,
+            format!("{active_chunks}/{active_chunks} chunks embedded with {embedding_name}"),
+        )
+    };
+
+    let (answers_state, answers_detail) = if matches!(
+        search_state,
+        ComponentState::Operational | ComponentState::Available
+    ) && chat_state == ComponentState::Available
+    {
+        (ComponentState::Operational, String::new())
+    } else if chat_state != ComponentState::Available {
+        (
+            ComponentState::Unavailable,
+            format!("needs the chat model {chat_name}"),
+        )
+    } else {
+        (ComponentState::Unavailable, "needs an index".to_owned())
+    };
+
+    let mut setup_steps = setup_steps(os, probe, &missing, url);
+    if db_errored {
+        setup_steps.push(format!(
+            "Check or remove the unreadable database at {}",
+            db_path.display()
+        ));
+    } else {
+        if active_docs == 0 {
+            setup_steps.push("Download the docs: s247 update".to_owned());
+        }
+        if active_chunks == 0 || embedded_current < active_chunks {
+            setup_steps.push("Build the search index: s247 index".to_owned());
+        }
+    }
+
     let ready = ollama_state == ComponentState::Available
         && embed_state == ComponentState::Available
-        && chat_state == ComponentState::Available;
+        && chat_state == ComponentState::Available
+        && active_docs > 0
+        && embedded_current > 0;
+
+    let knowledge_base = match kb_probe {
+        KnowledgeBaseProbe::Ready(kb) => Some(kb),
+        KnowledgeBaseProbe::NotCreated | KnowledgeBaseProbe::Error(_) => None,
+    };
 
     let components = vec![
         StatusComponent {
@@ -248,16 +403,16 @@ pub fn build_report(config_report: &ConfigReport, os: Os, probe: &OllamaProbe) -
         StatusComponent {
             id: "database",
             label: "Knowledge base",
-            state: ComponentState::NotImplemented,
-            detail: format!("{} (planned for M2)", config_report.paths.db_path.display()),
-            milestone: Some("M2".to_owned()),
+            state: db_state,
+            detail: db_detail,
+            milestone: None,
         },
         StatusComponent {
             id: "update",
             label: "Documentation update",
-            state: ComponentState::NotImplemented,
-            detail: "planned for M2".to_owned(),
-            milestone: Some("M2".to_owned()),
+            state: update_state,
+            detail: update_detail,
+            milestone: None,
         },
         StatusComponent {
             id: "ollama",
@@ -283,16 +438,16 @@ pub fn build_report(config_report: &ConfigReport, os: Os, probe: &OllamaProbe) -
         StatusComponent {
             id: "search",
             label: "Index and search",
-            state: ComponentState::NotImplemented,
-            detail: "planned for M3".to_owned(),
-            milestone: Some("M3".to_owned()),
+            state: search_state,
+            detail: search_detail,
+            milestone: None,
         },
         StatusComponent {
             id: "answers",
             label: "Ask, explain, chat",
-            state: ComponentState::NotImplemented,
-            detail: "planned for M4-M5".to_owned(),
-            milestone: Some("M4-M5".to_owned()),
+            state: answers_state,
+            detail: answers_detail,
+            milestone: None,
         },
     ];
 
@@ -304,10 +459,53 @@ pub fn build_report(config_report: &ConfigReport, os: Os, probe: &OllamaProbe) -
         },
         config_file: config_report.config_file.clone(),
         data_dir,
+        knowledge_base,
         components,
         setup_steps,
         ready,
     }
+}
+
+fn inspect_knowledge_base(
+    config_report: &ConfigReport,
+    embedding_model: &str,
+) -> KnowledgeBaseProbe {
+    let conn = match runtime::open_read(config_report) {
+        Ok(Some(conn)) => conn,
+        Ok(None) => return KnowledgeBaseProbe::NotCreated,
+        Err(err) => return KnowledgeBaseProbe::Error(err.to_string()),
+    };
+
+    let counts = match documents::status_counts(&conn) {
+        Ok(counts) => counts,
+        Err(err) => return KnowledgeBaseProbe::Error(err.to_string()),
+    };
+    let last_run = match runs::latest_run(&conn) {
+        Ok(run) => run.map(|r| LastRunInfo {
+            id: r.id,
+            status: r.status.as_str().to_owned(),
+            started_at: r.started_at,
+            finished_at: r.finished_at,
+            visited: r.counters.visited,
+        }),
+        Err(err) => return KnowledgeBaseProbe::Error(err.to_string()),
+    };
+    let cov = match embeddings::coverage(&conn, embedding_model, None) {
+        Ok(cov) => cov,
+        Err(err) => return KnowledgeBaseProbe::Error(err.to_string()),
+    };
+
+    KnowledgeBaseProbe::Ready(KnowledgeBase {
+        documents: DocumentCounts {
+            active: counts.active,
+            missing: counts.missing,
+            disallowed: counts.disallowed,
+        },
+        chunks: counts.active_chunks,
+        embedded_current: cov.current,
+        embedding_model: embedding_model.to_owned(),
+        last_run,
+    })
 }
 
 fn model_component(probe: &OllamaProbe, configured_name: &str) -> (ComponentState, String, bool) {
@@ -491,8 +689,16 @@ mod tests {
         ComponentState, MissingModel, ModelRole, OllamaProbe, Os, build_report, setup_steps,
     };
     use crate::config::{CliConfigOverrides, load_with};
+    use crate::crawler::chunk::embedding_input;
     use crate::env::EnvSnapshot;
+    use crate::hashing::sha256_hex;
     use crate::ollama::{DEFAULT_OLLAMA_URL, ModelInfo};
+    use crate::storage::documents::{
+        ChunkRecord, PageRecord, UpsertOutcome, replace_chunks, upsert_page,
+    };
+    use crate::storage::embeddings::{EmbeddingRow, pending_chunks, upsert_embeddings};
+    use crate::storage::open;
+    use crate::storage::runs::{RunCounters, RunStatus, finish_run, start_run};
     use tempfile::tempdir;
 
     fn both_models() -> Vec<MissingModel<'static>> {
@@ -608,15 +814,33 @@ mod tests {
         assert!(!data_dir.exists(), "status must not create data_dir");
         assert!(!cfg_dir.exists(), "status must not create config_dir");
         assert_eq!(report.data_dir.state, ComponentState::Configured);
+        assert!(report.knowledge_base.is_none());
         assert!(!report.ready);
         assert_eq!(report.components.len(), 10);
+        assert!(report.components.iter().all(|c| c.milestone.is_none()));
+        assert_eq!(report.components[3].id, "database");
+        assert_eq!(report.components[3].state, ComponentState::Configured);
+        assert!(report.components[3].detail.ends_with("(not created yet)"));
+        assert_eq!(report.components[4].id, "update");
+        assert_eq!(report.components[4].state, ComponentState::Operational);
+        assert_eq!(report.components[4].detail, "never run");
         assert_eq!(report.components[6].id, "embedding_model");
         assert_eq!(report.components[6].state, ComponentState::Available);
         assert_eq!(report.components[7].id, "chat_model");
         assert_eq!(report.components[7].state, ComponentState::Unavailable);
+        assert_eq!(report.components[8].id, "search");
+        assert_eq!(report.components[8].state, ComponentState::Configured);
+        assert_eq!(report.components[8].detail, "nothing indexed yet");
+        assert_eq!(report.components[9].id, "answers");
+        assert_eq!(report.components[9].state, ComponentState::Unavailable);
+        assert_eq!(report.components[9].detail, "needs the chat model llama3.2");
         assert_eq!(
             report.setup_steps,
-            vec!["Download the chat model: ollama pull llama3.2"]
+            vec![
+                "Download the chat model: ollama pull llama3.2",
+                "Download the docs: s247 update",
+                "Build the search index: s247 index",
+            ]
         );
 
         let probe_ready = OllamaProbe::Reachable {
@@ -632,12 +856,213 @@ mod tests {
                 },
             ],
         };
-        let ready_report = build_report(&cfg, Os::MacOs, &probe_ready);
-        assert!(ready_report.ready);
-        assert!(ready_report.setup_steps.is_empty());
-        let rendered = ready_report.render_human();
+        let no_db_ready_models = build_report(&cfg, Os::MacOs, &probe_ready);
+        assert!(!no_db_ready_models.ready);
+        assert_eq!(no_db_ready_models.components[9].detail, "needs an index");
+        assert_eq!(
+            no_db_ready_models.setup_steps,
+            vec![
+                "Download the docs: s247 update",
+                "Build the search index: s247 index",
+            ]
+        );
+    }
+
+    #[test]
+    fn build_report_tracks_unindexed_partial_full_and_corrupt_db() {
+        let tmp = tempdir().expect("tempdir");
+        let cfg_dir = tmp.path().join("cfg");
+        let data_dir = tmp.path().join("data");
+        std::fs::create_dir_all(&data_dir).expect("create data_dir");
+        let env = EnvSnapshot::from_pairs([
+            ("S247_CONFIG_DIR", cfg_dir.to_str().expect("utf8")),
+            ("S247_DATA_DIR", data_dir.to_str().expect("utf8")),
+        ]);
+        let cfg = load_with(&CliConfigOverrides::default(), &env, None, tmp.path()).expect("cfg");
+
+        let probe_ready = OllamaProbe::Reachable {
+            version: "0.40.21".to_owned(),
+            models: vec![
+                ModelInfo {
+                    name: "nomic-embed-text:latest".to_owned(),
+                    digest: None,
+                },
+                ModelInfo {
+                    name: "llama3.2:latest".to_owned(),
+                    digest: None,
+                },
+            ],
+        };
+
+        // 1. Seeded DB with 2 chunks, 0 embeddings.
+        {
+            let conn = open(&cfg.paths.db_path).expect("open db");
+            let run_id = start_run(&conn, &["https://www.site24x7.com/help/".to_owned()], false)
+                .expect("start_run");
+            for (idx, (url, title)) in [
+                ("https://www.site24x7.com/help/a.html", "Doc A"),
+                ("https://www.site24x7.com/help/b.html", "Doc B"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let UpsertOutcome::Inserted { id: doc_id } = upsert_page(
+                    &conn,
+                    &PageRecord {
+                        canonical_url: url,
+                        title,
+                        description: None,
+                        breadcrumbs: None,
+                        clean_text: "body",
+                        raw_sha256: "raw",
+                        clean_sha256: url,
+                        http_status: 200,
+                        etag: None,
+                        last_modified: None,
+                    },
+                    run_id,
+                )
+                .expect("upsert") else {
+                    panic!("expected Inserted");
+                };
+                let hash = sha256_hex(embedding_input(title, "body").as_bytes());
+                replace_chunks(
+                    &conn,
+                    doc_id,
+                    &[ChunkRecord {
+                        index: 0,
+                        heading: Some(title),
+                        section_path: title,
+                        content: "body",
+                        char_count: 4,
+                        token_estimate: 1,
+                        chunk_hash: &hash,
+                        stable_chunk_id: &format!("s-{idx}"),
+                    }],
+                )
+                .expect("chunks");
+            }
+            finish_run(
+                &conn,
+                run_id,
+                RunStatus::Completed,
+                &RunCounters {
+                    visited: 2,
+                    new: 2,
+                    ..RunCounters::default()
+                },
+                None,
+            )
+            .expect("finish");
+        }
+
+        let unindexed = build_report(&cfg, Os::Linux, &probe_ready);
+        assert!(!unindexed.ready);
+        let kb = unindexed.knowledge_base.as_ref().expect("kb");
+        assert_eq!(kb.documents.active, 2);
+        assert_eq!(kb.chunks, 2);
+        assert_eq!(kb.embedded_current, 0);
+        assert_eq!(unindexed.components[3].state, ComponentState::Operational);
+        assert!(
+            unindexed.components[3]
+                .detail
+                .ends_with(": 2 active documents, 2 chunks")
+        );
+        assert_eq!(unindexed.components[4].state, ComponentState::Operational);
+        assert!(
+            unindexed.components[4]
+                .detail
+                .starts_with("last run #1 COMPLETED at ")
+        );
+        assert!(unindexed.components[4].detail.ends_with(", 2 pages"));
+        assert_eq!(unindexed.components[8].state, ComponentState::Configured);
+        assert_eq!(unindexed.components[8].detail, "nothing indexed yet");
+        assert_eq!(unindexed.components[9].state, ComponentState::Unavailable);
+        assert_eq!(unindexed.components[9].detail, "needs an index");
+        assert_eq!(
+            unindexed.setup_steps,
+            vec!["Build the search index: s247 index"]
+        );
+
+        // 2. Partly indexed (1 of 2 chunks embedded).
+        {
+            let conn = open(&cfg.paths.db_path).expect("open db");
+            let pending = pending_chunks(&conn, "nomic-embed-text", None, true).expect("pending");
+            let first = &pending[0];
+            upsert_embeddings(
+                &conn,
+                &[EmbeddingRow {
+                    chunk_id: first.chunk_id,
+                    stable_chunk_id: &first.stable_chunk_id,
+                    chunk_hash: &first.chunk_hash,
+                    model_name: "nomic-embed-text",
+                    model_digest: Some("sha256:d"),
+                    vector: &[1.0, 0.0],
+                }],
+            )
+            .expect("upsert one");
+        }
+
+        let partial = build_report(&cfg, Os::Linux, &probe_ready);
+        assert!(partial.ready);
+        assert_eq!(partial.components[8].state, ComponentState::Available);
+        assert_eq!(
+            partial.components[8].detail,
+            "1/2 chunks embedded; run `s247 index` to finish"
+        );
+        assert_eq!(partial.components[9].state, ComponentState::Operational);
+        assert_eq!(
+            partial.setup_steps,
+            vec!["Build the search index: s247 index"]
+        );
+
+        // 3. Fully indexed (2 of 2 chunks embedded).
+        {
+            let conn = open(&cfg.paths.db_path).expect("open db");
+            let pending = pending_chunks(&conn, "nomic-embed-text", None, false).expect("pending");
+            assert_eq!(pending.len(), 1);
+            upsert_embeddings(
+                &conn,
+                &[EmbeddingRow {
+                    chunk_id: pending[0].chunk_id,
+                    stable_chunk_id: &pending[0].stable_chunk_id,
+                    chunk_hash: &pending[0].chunk_hash,
+                    model_name: "nomic-embed-text",
+                    model_digest: Some("sha256:d"),
+                    vector: &[0.0, 1.0],
+                }],
+            )
+            .expect("upsert second");
+        }
+
+        let full = build_report(&cfg, Os::MacOs, &probe_ready);
+        assert!(full.ready);
+        assert!(full.setup_steps.is_empty());
+        assert_eq!(full.components[8].state, ComponentState::Operational);
+        assert_eq!(
+            full.components[8].detail,
+            "2/2 chunks embedded with nomic-embed-text"
+        );
+        let rendered = full.render_human();
         assert!(rendered.contains("Ready: yes. Local AI is available."));
         assert!(rendered.contains("Configuration         OPERATIONAL      defaults"));
-        assert!(rendered.contains("Documentation update  NOT_IMPLEMENTED  planned for M2"));
+        assert!(rendered.contains("Knowledge base        OPERATIONAL"));
+        assert!(rendered.contains("Documentation update  OPERATIONAL      last run #1 COMPLETED"));
+        assert!(rendered.contains(
+            "Index and search      OPERATIONAL      2/2 chunks embedded with nomic-embed-text"
+        ));
+        assert!(rendered.contains("Ask, explain, chat    OPERATIONAL"));
+
+        // 4. Corrupt DB becomes component detail, not a panic or error.
+        std::fs::write(&cfg.paths.db_path, "not a sqlite file").expect("corrupt db");
+        let corrupt = build_report(&cfg, Os::Linux, &probe_ready);
+        assert!(!corrupt.ready);
+        assert!(corrupt.knowledge_base.is_none());
+        assert_eq!(corrupt.components[3].state, ComponentState::Unavailable);
+        assert!(
+            corrupt.components[3]
+                .detail
+                .contains(&cfg.paths.db_path.display().to_string())
+        );
     }
 }

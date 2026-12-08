@@ -109,57 +109,12 @@ fn usage_errors_exit_with_code_2() {
 }
 
 #[test]
-fn unimplemented_commands_parse_args_and_exit_3_human_and_json() {
-    let cases: &[(&[&str], &str, &str)] = &[(&["chat"], "chat", "M5")];
-
-    for (args, expected_cmd, expected_milestone) in cases {
-        let human = run_s247(args);
-        assert_eq!(human.status.code(), Some(3), "human {args:?}");
-        assert!(
-            human.stdout.is_empty(),
-            "human stdout not empty for {args:?}"
-        );
-        let stderr = String::from_utf8(human.stderr).expect("utf8");
-        let expected_line = format!(
-            "error: `s247 {expected_cmd}` is not implemented yet (planned for {expected_milestone})"
-        );
-        assert_eq!(stderr.trim_end_matches('\n'), expected_line);
-        assert_eq!(
-            stderr.lines().count(),
-            1,
-            "expected 1 line on stderr for {args:?}"
-        );
-
-        let mut json_args = vec!["--json"];
-        json_args.extend_from_slice(args);
-        let json_out = run_s247(&json_args);
-        assert_eq!(json_out.status.code(), Some(3), "json {args:?}");
-        assert!(
-            json_out.stderr.is_empty(),
-            "json stderr not empty for {args:?}"
-        );
-        let parsed: serde_json::Value =
-            serde_json::from_slice(&json_out.stdout).expect("valid JSON error");
-        assert_eq!(parsed["error"]["kind"], "not_implemented");
-        assert_eq!(parsed["error"]["command"], *expected_cmd);
-        assert_eq!(parsed["error"]["milestone"], *expected_milestone);
-        assert_eq!(
-            parsed["error"]["message"],
-            format!(
-                "`s247 {expected_cmd}` is not implemented yet (planned for {expected_milestone})"
-            )
-        );
-    }
-}
-
-#[test]
 fn global_json_flag_works_after_subcommand() {
-    let out = run_s247(&["chat", "--json"]);
-    assert_eq!(out.status.code(), Some(3));
+    let out = run_s247(&["docs", "list", "--json"]);
+    assert_eq!(out.status.code(), Some(0));
     assert!(out.stderr.is_empty());
     let parsed: serde_json::Value = serde_json::from_slice(&out.stdout).expect("valid JSON");
-    assert_eq!(parsed["error"]["kind"], "not_implemented");
-    assert_eq!(parsed["error"]["command"], "chat");
+    assert_eq!(parsed["database"], "not_created");
 }
 
 #[test]

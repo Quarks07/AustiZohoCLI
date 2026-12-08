@@ -39,6 +39,20 @@ pub fn render_header(_mode: AnswerMode) -> String {
     "S247 \u{2014} Documentation Assistant\n\n".to_owned()
 }
 
+/// Returns the section portion to display beside `title` in human output, if any.
+pub fn display_section<'a>(title: &str, section_path: &'a str) -> Option<&'a str> {
+    if section_path.is_empty() || section_path == title {
+        return None;
+    }
+    if let Some(rest) = section_path
+        .strip_prefix(title)
+        .and_then(|s| s.strip_prefix(" > "))
+    {
+        return (!rest.is_empty()).then_some(rest);
+    }
+    Some(section_path)
+}
+
 /// Renders the sources section and inference footer according to SPEC 12.3.
 pub fn render_footer(view: &AnswerView) -> String {
     let mut out = String::from("\n");
@@ -54,14 +68,13 @@ pub fn render_footer(view: &AnswerView) -> String {
         out.push('\n');
 
         for source in sorted_sources {
-            if source.section_path == source.title || source.section_path.is_empty() {
-                let _ = writeln!(out, "[{}] {}", source.id, source.title);
-            } else {
-                let _ = writeln!(
-                    out,
-                    "[{}] {} \u{2014} {}",
-                    source.id, source.title, source.section_path
-                );
+            match display_section(&source.title, &source.section_path) {
+                Some(section) => {
+                    let _ = writeln!(out, "[{}] {} \u{2014} {}", source.id, source.title, section);
+                }
+                None => {
+                    let _ = writeln!(out, "[{}] {}", source.id, source.title);
+                }
             }
             let _ = writeln!(out, "    {}", source.url);
         }
@@ -98,7 +111,10 @@ pub fn render_json(view: &AnswerView) -> serde_json::Value {
 mod tests {
     use serde_json::json;
 
-    use super::{AnswerView, ResponseType, SourceView, render_footer, render_header, render_json};
+    use super::{
+        AnswerView, ResponseType, SourceView, display_section, render_footer, render_header,
+        render_json,
+    };
     use crate::rag::AnswerMode;
 
     #[test]
@@ -226,6 +242,60 @@ Response type: Insufficient documentation\n";
                 "model": "llama3.2",
                 "inference": "local_ollama"
             })
+        );
+    }
+
+    #[test]
+    fn display_section_handles_empty_equal_prefixed_and_distinct() {
+        assert_eq!(display_section("Alert settings", ""), None);
+        assert_eq!(display_section("Alert settings", "Alert settings"), None);
+        assert_eq!(
+            display_section(
+                "How to install the Windows Full-stack agent",
+                "How to install the Windows Full-stack agent > Installation steps"
+            ),
+            Some("Installation steps")
+        );
+        assert_eq!(
+            display_section("Alert", "Alert settings > Steps"),
+            Some("Alert settings > Steps")
+        );
+        assert_eq!(
+            display_section("Alert settings", "Admin > Alert settings"),
+            Some("Admin > Alert settings")
+        );
+        assert_eq!(display_section("Alert settings", "Alert settings > "), None);
+    }
+
+    #[test]
+    fn footer_strips_title_prefix_while_json_keeps_raw_section_path() {
+        let view = AnswerView {
+            question: "How do I install the Windows agent?".to_owned(),
+            mode: AnswerMode::Ask,
+            body: "Follow the steps [1].\n".to_owned(),
+            response_type: ResponseType::DocumentationGrounded,
+            sources: vec![SourceView {
+                id: 1,
+                title: "How to install the Windows Full-stack agent".to_owned(),
+                section_path: "How to install the Windows Full-stack agent > Installation steps"
+                    .to_owned(),
+                url: "https://www.site24x7.com/help/server/windows-agent.html".to_owned(),
+                score: 0.92,
+            }],
+            model: "llama3.2".to_owned(),
+        };
+
+        let expected = "\nSources:\n\
+[1] How to install the Windows Full-stack agent — Installation steps\n    \
+https://www.site24x7.com/help/server/windows-agent.html\n\n\
+AI inference: Local Ollama (llama3.2)\n\
+Response type: Documentation-grounded\n";
+        assert_eq!(render_footer(&view), expected);
+
+        let json_val = render_json(&view);
+        assert_eq!(
+            json_val["sources"][0]["section_path"],
+            "How to install the Windows Full-stack agent > Installation steps"
         );
     }
 }

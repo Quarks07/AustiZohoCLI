@@ -1,3 +1,5 @@
+use std::io::{self, IsTerminal};
+
 use crate::cli::{Cli, Command, ConfigCommand, DocsCommand};
 use crate::config::{self, CliConfigOverrides};
 use crate::env::EnvSnapshot;
@@ -65,9 +67,13 @@ pub fn dispatch(cli: Cli, env: &EnvSnapshot) -> Result<String, AppError> {
             let cfg = config::load(&overrides, env)?;
             services::answer::run(&cfg, &args.topic, AnswerMode::Explain, None, mode)
         }
-        Command::Chat => Err(AppError::NotImplemented {
-            command: "chat",
-            milestone: "M5",
-        }),
+        Command::Chat => {
+            let cfg = config::load(&overrides, env)?;
+            let mut stdin = io::stdin().lock();
+            let mut stdout = io::stdout().lock();
+            let interactive = io::stdin().is_terminal();
+            services::chat::run(&cfg, mode, &mut stdin, &mut stdout, interactive)?;
+            Ok(String::new())
+        }
     }
 }

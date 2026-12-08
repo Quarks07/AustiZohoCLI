@@ -228,12 +228,7 @@ fn abstain_without_llm(
     req: &AnswerRequest<'_>,
     out: &mut dyn Write,
 ) -> Result<AnswerResult, AnswerError> {
-    let sources: Vec<SourceView> = hits
-        .iter()
-        .take(CLOSEST_SECTIONS)
-        .enumerate()
-        .map(|(idx, hit)| hit_to_source(rank_id(idx), hit))
-        .collect();
+    let sources = dedupe_closest_sources(hits.iter().map(|hit| hit_to_source(0, hit)));
 
     let view = AnswerView {
         question: req.question.to_owned(),
@@ -276,10 +271,7 @@ fn build_result(
     let (response_type, sources) = if is_abstention(&trimmed_body) {
         (
             ResponseType::InsufficientDocumentation,
-            included_sources
-                .into_iter()
-                .take(CLOSEST_SECTIONS)
-                .collect(),
+            dedupe_closest_sources(included_sources),
         )
     } else {
         let selected = if finished.cited_ids.is_empty() {
@@ -309,6 +301,21 @@ fn build_result(
         removed_urls: finished.removed_urls,
         eval_count: outcome.and_then(|o| o.eval_count),
     }
+}
+
+fn dedupe_closest_sources(sources: impl IntoIterator<Item = SourceView>) -> Vec<SourceView> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::with_capacity(CLOSEST_SECTIONS);
+    for mut source in sources {
+        if seen.insert((source.url.clone(), source.section_path.clone())) {
+            source.id = rank_id(out.len());
+            out.push(source);
+            if out.len() == CLOSEST_SECTIONS {
+                break;
+            }
+        }
+    }
+    out
 }
 
 fn rank_id(zero_based_idx: usize) -> u32 {
