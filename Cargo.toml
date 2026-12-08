@@ -23,6 +23,7 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 [dev-dependencies]
 # Bundled SQLite: the same SQLite version is compiled into the binary on every platform.
 rusqlite = { version = "0.43.0", features = ["bundled"] }
+proptest = "1.12.0"
 tempfile = "3.27.0"
 tiny_http = "0.12.0"
 

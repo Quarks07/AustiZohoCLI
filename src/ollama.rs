@@ -1,3 +1,5 @@
+pub mod embed;
+
 use std::error::Error as StdError;
 use std::io::{self, Read};
 use std::net::SocketAddr;
