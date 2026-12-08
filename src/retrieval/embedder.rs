@@ -1,6 +1,7 @@
 use thiserror::Error;
 
 use crate::ollama::{OllamaClient, OllamaError, model_matches};
+use crate::storage::StorageError;
 
 /// Prefix required by `nomic-embed-text` for document chunks.
 pub const DOCUMENT_PREFIX: &str = "search_document: ";
@@ -26,6 +27,9 @@ pub enum EmbedError {
 
     #[error("embedding input {index} must not be empty")]
     EmptyInput { index: usize },
+
+    #[error(transparent)]
+    Storage(#[from] StorageError),
 }
 
 /// Abstraction over text embedding providers so retrieval services can be tested offline.
