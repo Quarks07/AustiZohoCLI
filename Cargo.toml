@@ -1,0 +1,32 @@
+[package]
+name = "s247"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+description = "Local-first AI documentation intelligence CLI for Site24x7 product docs"
+publish = false
+
+[dependencies]
+clap = { version = "4.6.10", features = ["derive"] }
+
+# M0 pins the portability-critical crates here so tests/portability.rs proves they build and
+# work on Linux and Apple Silicon macOS. Each one moves to [dependencies], with these exact
+# features, in the milestone that first uses it: directories (M1), rusqlite + reqwest (M2).
+[dev-dependencies]
+directories = "6.0.0"
+# Pure-Rust TLS (rustls) only: identical HTTPS behavior on Linux and macOS, no OpenSSL.
+reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "json", "rustls"] }
+# Bundled SQLite: the same SQLite version is compiled into the binary on every platform.
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+tempfile = "3.27.0"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
