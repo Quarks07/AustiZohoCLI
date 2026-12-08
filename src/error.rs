@@ -44,6 +44,11 @@ pub enum AppError {
     #[error("{what} {id} not found")]
     NotFound { what: &'static str, id: i64 },
 
+    /// A prerequisite is missing (no database, no embeddings, model not installed).
+    /// `message` names the problem and the exact command that fixes it.
+    #[error("{message}")]
+    NotReady { message: String },
+
     #[error("`s247 {command}` is not implemented yet (planned for {milestone})")]
     NotImplemented {
         command: &'static str,
@@ -64,7 +69,8 @@ impl AppError {
             | Self::Lock(_)
             | Self::Crawl(_)
             | Self::Embed(_)
-            | Self::NotFound { .. } => ExitCode::from(1),
+            | Self::NotFound { .. }
+            | Self::NotReady { .. } => ExitCode::from(1),
         }
     }
 
@@ -79,6 +85,7 @@ impl AppError {
             Self::Crawl(_) => "crawl",
             Self::Embed(_) => "embedding",
             Self::NotFound { .. } => "not_found",
+            Self::NotReady { .. } => "not_ready",
             Self::NotImplemented { .. } => "not_implemented",
         }
     }
