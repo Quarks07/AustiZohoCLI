@@ -1,6 +1,8 @@
 # S247 specification
 
-This is the approved engineering spec for S247 (`s247`), a local-first AI documentation CLI for Site24x7 product docs. Section 9 lists the changes the user approved on 2026-12-08. Where section 9 differs from an earlier section, section 9 wins.
+This is the approved engineering spec for S247 (`s247`), a local-first AI documentation CLI for Site24x7 product docs. The user's product brief is [PRODUCT_BRIEF.md](PRODUCT_BRIEF.md); this spec is how we build it. Section 9 lists the changes the user approved on 2026-12-08, and section 12 the additions from the product brief. Where a later section differs from an earlier one, the later one wins.
+
+The goal is a Mac deliverable: on an Apple Silicon Mac, every command works end to end, including `ask`, `explain`, and `chat` answered by local Ollama models.
 
 ## 1. Hard constraints
 
@@ -149,3 +151,30 @@ Tables:
 | M6 | Hardening, benchmarks, `cargo audit`, release profile, install guide for Linux and macOS |
 
 After every milestone these must pass with real output: `cargo fmt --all -- --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test`, `cargo build --release`, and smoke runs of `./target/release/s247`.
+
+## 12. Additions from the product brief (2026-12-08)
+
+1. Main target: Apple Silicon Mac, with all commands working against the Mac's local Ollama. The StrangeQuarks07 GPU Ollama is only for temporary testing during development.
+2. Structured output for external tools: a global `--json` flag. It makes `status`, `config show`, `docs list`, `docs show`, `search`, `index`, and `ask` print one JSON document to stdout instead of formatted text.
+3. `ask` and `explain` terminal layout:
+
+   ```text
+   S247 — Documentation Assistant
+
+   <answer text, with steps as a numbered list when the docs give steps>
+
+   Sources:
+   [1] <document title> — <section path>
+       <canonical URL>
+   [2] ...
+
+   AI inference: Local Ollama (<model>)
+   Response type: Documentation-grounded | Insufficient documentation
+   ```
+
+   The program builds the source lines from the database (9.15). When `ask` abstains, the response type is `Insufficient documentation` and the output lists the closest sections found, if any.
+4. `explain "<feature>"` gives a longer, structured explanation (what it is, when to use it, how to configure it, related features) from the same retrieval. It follows the same grounding and citation rules as `ask`.
+5. `search` works offline (no internet) whenever the local embedding model is available. It never calls the LLM.
+6. Mac setup help: when Ollama or a model is missing, `status` names the problem and prints the exact fix (install Ollama, `ollama pull nomic-embed-text`, `ollama pull llama3.2`). `s247` never pulls a model by itself.
+7. M6 evaluation covers retrieval accuracy (a fixed question set with expected source pages, reporting hit@k), answer groundedness, response latency, memory use, a security review, and the macOS build. Distribution is a single native binary plus an install guide.
+8. Future extensions, not required now: MCP server mode, hybrid keyword + semantic search, shell completion, documentation filters. Keep module boundaries clean enough to add them later.
