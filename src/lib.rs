@@ -6,6 +6,7 @@ pub mod error;
 pub mod logging;
 pub mod ollama;
 pub mod output;
+pub mod rag;
 pub mod services;
 
 use std::ffi::OsString;
