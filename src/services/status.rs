@@ -167,6 +167,12 @@ fn probe_from_error(err: OllamaError) -> OllamaProbe {
             reason: format!("unexpected redirect (HTTP {status}), not followed"),
         },
         OllamaError::InvalidResponse(reason) => OllamaProbe::Invalid { reason },
+        OllamaError::Server(msg) => OllamaProbe::Invalid {
+            reason: format!("Ollama reported an error: {msg}"),
+        },
+        OllamaError::Output(err) => OllamaProbe::Invalid {
+            reason: format!("failed to write streamed output: {err}"),
+        },
     }
 }
 

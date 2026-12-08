@@ -1,3 +1,4 @@
+pub mod chat;
 pub mod embed;
 
 use std::error::Error as StdError;
@@ -168,6 +169,12 @@ pub enum OllamaError {
 
     #[error("invalid response from Ollama: {0}")]
     InvalidResponse(String),
+
+    #[error("Ollama reported an error: {0}")]
+    Server(String),
+
+    #[error("failed to write streamed output: {0}")]
+    Output(#[source] std::io::Error),
 }
 
 #[derive(Debug, Deserialize)]
