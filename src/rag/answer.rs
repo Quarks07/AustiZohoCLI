@@ -4,6 +4,8 @@ use std::io::{self, Write};
 use rusqlite::Connection;
 use thiserror::Error;
 
+use crate::llm::claude::ClaudeError;
+use crate::llm::{ChatBackendProvider, InferenceBackend, LlmError, LlmOutcome, LlmProvider};
 use crate::ollama::chat::{ChatOptions, ChatOutcome, ChatRequest};
 use crate::ollama::{OllamaClient, OllamaError};
 use crate::output;
@@ -12,7 +14,7 @@ use crate::rag::citations::{ABSTAIN_SENTENCE, AnswerSanitizer, SanitizedAnswer, 
 use crate::rag::prompt::{ContextChunk, build_messages, new_nonce};
 use crate::rag::render::{AnswerView, ResponseType, SourceView, render_footer, render_header};
 use crate::retrieval::embedder::{EmbedError, EmbeddingProvider};
-use crate::retrieval::search::{self, SearchHit};
+use crate::retrieval::search::{ChunkRetriever, RetrievalMode, SearchHit, SemanticRetriever};
 
 /// Maximum documentation characters included across prompt excerpts.
 pub const CONTEXT_BUDGET_CHARS: usize = 18_000;
@@ -70,6 +72,12 @@ pub enum AnswerError {
     Ollama(#[from] OllamaError),
 
     #[error(transparent)]
+    Claude(#[from] ClaudeError),
+
+    #[error("{0}")]
+    Unavailable(String),
+
+    #[error(transparent)]
     Io(#[from] io::Error),
 }
 
@@ -81,19 +89,37 @@ pub fn answer(
     req: &AnswerRequest<'_>,
     out: &mut dyn Write,
 ) -> Result<AnswerResult, AnswerError> {
-    let hits = search::search_chunks(conn, embedder, req.question, req.top_k, None)?;
+    let retriever = SemanticRetriever(embedder);
+    let provider = ChatBackendProvider(chat);
+    answer_with(conn, &retriever, &provider, req, out)
+}
+
+/// Retrieves relevant chunks via `retriever`, generates via `llm`, and writes human output.
+pub fn answer_with(
+    conn: &Connection,
+    retriever: &dyn ChunkRetriever,
+    llm: &dyn LlmProvider,
+    req: &AnswerRequest<'_>,
+    out: &mut dyn Write,
+) -> Result<AnswerResult, AnswerError> {
+    let retrieval = retriever.retrieve(conn, req.question, req.top_k)?;
+    let hits = retrieval.hits;
     let retrieval_scores: Vec<f64> = hits.iter().map(|hit| hit.score).collect();
     tracing::info!(
+        mode = retrieval.mode.as_str(),
         hit_count = hits.len(),
         min_score = req.min_score,
         scores = ?retrieval_scores,
         "retrieval completed"
     );
 
-    let relevant: Vec<&SearchHit> = hits
-        .iter()
-        .filter(|hit| hit.score >= req.min_score)
-        .collect();
+    let relevant: Vec<&SearchHit> = match retrieval.mode {
+        RetrievalMode::Semantic => hits
+            .iter()
+            .filter(|hit| hit.score >= req.min_score)
+            .collect(),
+        RetrievalMode::Fts5 => hits.iter().collect(),
+    };
 
     if relevant.is_empty() {
         return abstain_without_llm(&hits, req, out);
@@ -142,6 +168,7 @@ pub fn answer(
                     response_type: ResponseType::DocumentationGrounded,
                     sources: included_sources,
                     model: req.chat_model.to_owned(),
+                    inference: InferenceBackend::LocalOllama,
                 },
                 llm_called: false,
                 removed_citations: 0,
@@ -171,10 +198,10 @@ pub fn answer(
         Ok(())
     };
 
-    let (outcome, pipe_broken) = match chat.chat_stream(&chat_req, &mut on_delta) {
+    let (outcome, pipe_broken) = match llm.generate_stream(&chat_req, &mut on_delta) {
         Ok(outcome) => (Some(outcome), false),
-        Err(OllamaError::Output(ref io_err)) if output::is_broken_pipe(io_err) => (None, true),
-        Err(err) => return Err(AnswerError::Ollama(err)),
+        Err(ref err) if err.is_broken_pipe() => (None, true),
+        Err(err) => return Err(map_llm_error(err)),
     };
 
     let finished = sanitizer.finish();
@@ -223,6 +250,15 @@ pub fn answer(
     Ok(result)
 }
 
+fn map_llm_error(err: LlmError) -> AnswerError {
+    match err {
+        LlmError::Ollama(e) => AnswerError::Ollama(e),
+        LlmError::Claude(e) => AnswerError::Claude(e),
+        LlmError::Output(e) => AnswerError::Io(e),
+        LlmError::Unavailable(msg) => AnswerError::Unavailable(msg),
+    }
+}
+
 fn abstain_without_llm(
     hits: &[SearchHit],
     req: &AnswerRequest<'_>,
@@ -237,6 +273,7 @@ fn abstain_without_llm(
         response_type: ResponseType::InsufficientDocumentation,
         sources,
         model: req.chat_model.to_owned(),
+        inference: InferenceBackend::LocalOllama,
     };
 
     if req.stream {
@@ -265,7 +302,7 @@ fn build_result(
     full_body: String,
     included_sources: Vec<SourceView>,
     finished: SanitizedAnswer,
-    outcome: Option<&ChatOutcome>,
+    outcome: Option<&LlmOutcome>,
 ) -> AnswerResult {
     let trimmed_body = full_body.trim_end().to_owned();
     let (response_type, sources) = if is_abstention(&trimmed_body) {
@@ -285,13 +322,19 @@ fn build_result(
         (ResponseType::DocumentationGrounded, selected)
     };
 
+    let (inference, model) = match outcome {
+        Some(o) => (o.backend, o.model.clone()),
+        None => (InferenceBackend::LocalOllama, req.chat_model.to_owned()),
+    };
+
     let view = AnswerView {
         question: req.question.to_owned(),
         mode: req.mode,
         body: trimmed_body,
         response_type,
         sources,
-        model: req.chat_model.to_owned(),
+        model,
+        inference,
     };
 
     AnswerResult {

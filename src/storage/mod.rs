@@ -114,7 +114,10 @@ mod tests {
         let count: i64 = conn
             .query_row("SELECT COUNT(*) FROM schema_migrations", [], |r| r.get(0))
             .expect("count migrations");
-        assert_eq!(count, 1);
+        assert_eq!(
+            count,
+            i64::try_from(migrations::MIGRATIONS.len()).expect("len")
+        );
     }
 
     #[test]
@@ -125,6 +128,9 @@ mod tests {
         let count: i64 = conn
             .query_row("SELECT COUNT(*) FROM schema_migrations", [], |r| r.get(0))
             .expect("count migrations");
-        assert_eq!(count, 1);
+        assert_eq!(
+            count,
+            i64::try_from(migrations::MIGRATIONS.len()).expect("len")
+        );
     }
 }

@@ -8,7 +8,7 @@ The goal is a Mac deliverable: on an Apple Silicon Mac, every command works end 
 
 - Project name S247, binary `s247`, idiomatic stable Rust (edition 2024, toolchain pinned in `rust-toolchain.toml`).
 - Development happens on Linux (quarks-nas). The final showcase runs on Apple Silicon macOS (`aarch64-apple-darwin`) with no code or config changes.
-- Local AI only: Ollama on loopback. No OpenAI, Gemini, Claude, or any external inference or embedding API.
+- Local AI only: Ollama on loopback by default in `--local-only` mode (see section 13 for `auto` Claude CLI fallback and MCP mode). No external inference when `--local-only` or `S247_LOCAL_ONLY=true` is active.
 - Storage: embedded SQLite via `rusqlite` with `bundled`.
 - Scope: Site24x7 product documentation only. Never perform monitoring operations, change accounts, or run admin actions.
 - External HTTP only for approved documentation ingestion and Cargo downloads. Embeddings and LLM calls stay on loopback.
@@ -17,6 +17,8 @@ The goal is a Mac deliverable: on an Apple Silicon Mac, every command works end 
 ## 2. CLI
 
 ```text
+s247                                  # interactive documentation shell (default when omitted)
+s247 [--local-only | --backend auto|claude|ollama] [--json] ...
 s247 --help | --version
 s247 status
 s247 config show
@@ -25,9 +27,10 @@ s247 docs list [--limit N] [--status ACTIVE|MISSING] [--verbose]
 s247 docs show <id>
 s247 index [options]                 # explicit embedding generation and coverage report
 s247 search "<query>" [--top-k N] [--threshold F]
-s247 ask "<question>"
+s247 ask "<question>" [--top-k N]
 s247 explain "<topic>"
 s247 chat
+s247 mcp                              # stdio JSON-RPC 2.0 MCP server (s247_search, s247_get_doc, s247_status)
 ```
 
 Exit codes: 0 OK, 1 runtime or config error, 2 usage error (clap), 3 not implemented yet. Results go to stdout; logs and diagnostics go to stderr.
@@ -42,15 +45,18 @@ Runtime: clap command -> service layer -> query embedding (`search_query: ` pref
 
 ### Module layout
 
-Single crate with a library (`src/lib.rs`) and a thin `src/main.rs`.
+Single crate with a library (`src/lib.rs`) and a thin `src/main.rs`. See [ARCHITECTURE.md](ARCHITECTURE.md) for full call graphs and invariants.
 
-- `cli/`: clap definitions and thin handlers.
-- `config/`: layered config (defaults < config file < `S247_*` env vars < CLI flags) and platform paths.
-- `storage/`: connection setup, checksummed migrations, repositories.
+- `cli.rs`, `app.rs`: clap definitions (`Option<Command>` defaulting to interactive shell) and service/MCP dispatch.
+- `config/`: layered config (defaults < config file < `S247_*` env vars < CLI flags), `LlmConfig`, and platform paths.
+- `storage/`: connection setup, checksummed migrations (`0001_initial.sql`, `0002_fts5.sql`), repositories.
 - `crawler/`: URL normalizer, scope policy, robots.txt, fetcher, extractor, chunker, BFS crawl engine.
-- `retrieval/`: `EmbeddingProvider` trait + Ollama provider, BLOB codec, embedding persistence, cosine engine, search service.
-- `rag/`: context builder, prompt templates, `LlmProvider` trait + Ollama chat client, ask, explain, chat services.
-- `services/`: status, config report, ingestion orchestration, document queries.
+- `retrieval/`: `EmbeddingProvider` trait + Ollama provider, BLOB codec, embedding persistence, cosine engine, SQLite FTS5 (`fts.rs`), `HybridFallbackRetriever`.
+- `llm/`: `LlmProvider` trait, isolated `claude -p` subprocess client (`claude.rs`), silent `auto` / `--local-only` router (`routing.rs`).
+- `ollama/`: loopback-only HTTP/NDJSON Ollama embed and chat clients.
+- `rag/`: context builder, nonce prompt isolation, citation/URL sanitizer, ask and explain execution.
+- `mcp/`: stdio JSON-RPC 2.0 MCP server (`s247_search`, `s247_get_doc`, `s247_status`).
+- `services/`: status, config report, ingestion orchestration, search, interactive shell/chat, document queries, advisory file locking.
 
 ### Code rules
 
@@ -177,4 +183,21 @@ After every milestone these must pass with real output: `cargo fmt --all -- --ch
 5. `search` works offline (no internet) whenever the local embedding model is available. It never calls the LLM.
 6. Mac setup help: when Ollama or a model is missing, `status` names the problem and prints the exact fix (install Ollama, `ollama pull nomic-embed-text`, `ollama pull llama3.2`). `s247` never pulls a model by itself.
 7. M6 evaluation covers retrieval accuracy (a fixed question set with expected source pages, reporting hit@k), answer groundedness, response latency, memory use, a security review, and the macOS build. Distribution is a single native binary plus an install guide.
-8. Future extensions, not required now: MCP server mode, hybrid keyword + semantic search, shell completion, documentation filters. Keep module boundaries clean enough to add them later.
+8. Future extensions, not required now: hybrid keyword + semantic search, shell completion, documentation filters. Keep module boundaries clean enough to add them later.
+
+## 13. Approved amendment: Claude auto-fallback, interactive default, and MCP mode (2026-12-09)
+
+1. **Configurable LLM routing (`llm.backend = auto | claude | ollama`, default `auto`):**
+   - In `auto` mode, `ask`, `explain`, and `chat` try the local `claude` CLI (`claude -p --tools= --no-session-persistence --output-format stream-json --system-prompt-file ...`) first with grounded SQLite chunks piped over stdin.
+   - If `claude` is missing, unauthenticated, offline, times out, or errors before streaming output, `s247` falls back silently to local Ollama (`127.0.0.1:11434`), logging fallback details at `tracing::debug!` only.
+   - `claude` runs with all built-in tools and MCP servers disabled so it can only use the `<doc-{nonce}>` excerpts passed from SQLite. All source citations, URL scrubbing, and abstention checks remain enforced locally.
+2. **Strict local-only lock (`--local-only` / `S247_LOCAL_ONLY=true` / `llm.local_only = true`):**
+   - Completely disables the Claude CLI backend and forces local Ollama only for strict local demos and offline runs.
+   - Footers (`AI inference: Local Ollama (...)` vs `AI inference: Claude Code (...)`) and JSON (`"inference": "local_ollama"` vs `"claude_cli"`) always report the actual backend that generated the answer.
+3. **Zero-Ollama SQLite FTS5 fallback:**
+   - Migration `0002_fts5.sql` maintains a `chunks_fts` FTS5 table (`porter unicode61`) synchronized via SQLite triggers on `documents` and `document_chunks`.
+   - `s247 search` and `s247 mcp` (`s247_search`) use semantic vector search when local Ollama embeddings are available and seamlessly fall back to FTS5 keyword/BM25 search when Ollama is offline.
+4. **Interactive default shell and MCP server:**
+   - Running bare `s247` with no subcommand opens the interactive terminal session (supporting `/help`, `/status`, `/update`, `/index`, `/search`, `/docs`, `/config`, `/explain`, `/exit`, and plain questions) instead of printing help and exiting; `s247 --help` prints CLI usage.
+   - `s247 mcp` runs a newline-delimited JSON-RPC 2.0 MCP stdio server on stdin/stdout (logs strictly on stderr) exposing `s247_search`, `s247_get_doc`, and `s247_status`.
+5. **Offline test isolation:** `cargo test` mocks both Ollama (`tiny_http` loopback) and the `claude` CLI (`S247_CLAUDE_CMD` pointing to a local test script or disabled sentinel) and never requires live Claude auth or a running Ollama server.

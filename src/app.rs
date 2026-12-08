@@ -1,9 +1,10 @@
 use std::io::{self, IsTerminal};
 
-use crate::cli::{Cli, Command, ConfigCommand, DocsCommand};
-use crate::config::{self, CliConfigOverrides};
+use crate::cli::{Cli, Command, ConfigCommand, DocsCommand, LlmBackendArg};
+use crate::config::{self, CliConfigOverrides, LlmBackend};
 use crate::env::EnvSnapshot;
 use crate::error::AppError;
+use crate::mcp;
 use crate::output::{self, OutputMode};
 use crate::rag::AnswerMode;
 use crate::services;
@@ -20,18 +21,32 @@ pub fn dispatch(cli: Cli, env: &EnvSnapshot) -> Result<String, AppError> {
         config_path: cli.global.config,
         data_dir: cli.global.data_dir,
         ollama_url: cli.global.ollama_url,
+        backend: cli.global.backend.map(|b| match b {
+            LlmBackendArg::Auto => LlmBackend::Auto,
+            LlmBackendArg::Claude => LlmBackend::Claude,
+            LlmBackendArg::Ollama => LlmBackend::Ollama,
+        }),
+        local_only: cli.global.local_only,
     };
 
     match cli.command {
-        Command::Status => {
+        None => {
             let cfg = config::load(&overrides, env)?;
-            let report = services::status::collect_status(&cfg);
+            let mut stdin = io::stdin().lock();
+            let mut stdout = io::stdout().lock();
+            let interactive = io::stdin().is_terminal();
+            services::chat::run(&cfg, env, mode, &mut stdin, &mut stdout, interactive, true)?;
+            Ok(String::new())
+        }
+        Some(Command::Status) => {
+            let cfg = config::load(&overrides, env)?;
+            let report = services::status::collect_status_with_env(&cfg, env);
             match mode {
                 OutputMode::Human => Ok(report.render_human()),
                 OutputMode::Json => Ok(output::render_json(&report)?),
             }
         }
-        Command::Config(cfg_args) => match cfg_args.command {
+        Some(Command::Config(cfg_args)) => match cfg_args.command {
             ConfigCommand::Show => {
                 let cfg = config::load(&overrides, env)?;
                 match mode {
@@ -40,39 +55,44 @@ pub fn dispatch(cli: Cli, env: &EnvSnapshot) -> Result<String, AppError> {
                 }
             }
         },
-        Command::Update(args) => {
+        Some(Command::Update(args)) => {
             let cfg = config::load(&overrides, env)?;
             services::update::run(&cfg, &args, mode)
         }
-        Command::Docs(docs_args) => {
+        Some(Command::Docs(docs_args)) => {
             let cfg = config::load(&overrides, env)?;
             match docs_args.command {
                 DocsCommand::List(args) => services::docs::list(&cfg, &args, mode),
                 DocsCommand::Show(args) => services::docs::show(&cfg, &args, mode, verbose),
             }
         }
-        Command::Index(args) => {
+        Some(Command::Index(args)) => {
             let cfg = config::load(&overrides, env)?;
             services::index::run(&cfg, &args, mode)
         }
-        Command::Search(args) => {
+        Some(Command::Search(args)) => {
             let cfg = config::load(&overrides, env)?;
             services::search::run(&cfg, &args, mode)
         }
-        Command::Ask(args) => {
+        Some(Command::Ask(args)) => {
             let cfg = config::load(&overrides, env)?;
-            services::answer::run(&cfg, &args.question, AnswerMode::Ask, args.top_k, mode)
+            services::answer::run(&cfg, env, &args.question, AnswerMode::Ask, args.top_k, mode)
         }
-        Command::Explain(args) => {
+        Some(Command::Explain(args)) => {
             let cfg = config::load(&overrides, env)?;
-            services::answer::run(&cfg, &args.topic, AnswerMode::Explain, None, mode)
+            services::answer::run(&cfg, env, &args.topic, AnswerMode::Explain, None, mode)
         }
-        Command::Chat => {
+        Some(Command::Chat) => {
             let cfg = config::load(&overrides, env)?;
             let mut stdin = io::stdin().lock();
             let mut stdout = io::stdout().lock();
             let interactive = io::stdin().is_terminal();
-            services::chat::run(&cfg, mode, &mut stdin, &mut stdout, interactive)?;
+            services::chat::run(&cfg, env, mode, &mut stdin, &mut stdout, interactive, false)?;
+            Ok(String::new())
+        }
+        Some(Command::Mcp) => {
+            let cfg = config::load(&overrides, env)?;
+            mcp::run(&cfg, env)?;
             Ok(String::new())
         }
     }

@@ -398,6 +398,7 @@ fn status_with_both_models_covers_no_db_unindexed_partial_and_full_db() {
         .env("S247_CONFIG_DIR", dirs.config_path())
         .env("S247_DATA_DIR", dirs.data_path())
         .env("S247_OLLAMA_URL", server.url())
+        .env("S247_CLAUDE_CMD", "__s247_test_disabled__")
         .args(["status", "--json"])
         .output()
         .expect("run status partial json");
@@ -449,6 +450,7 @@ fn status_with_both_models_covers_no_db_unindexed_partial_and_full_db() {
         .env("S247_CONFIG_DIR", dirs.config_path())
         .env("S247_DATA_DIR", dirs.data_path())
         .env("S247_OLLAMA_URL", server.url())
+        .env("S247_CLAUDE_CMD", "__s247_test_disabled__")
         .arg("status")
         .output()
         .expect("run status full");
@@ -463,6 +465,7 @@ fn status_with_both_models_covers_no_db_unindexed_partial_and_full_db() {
         .env("S247_CONFIG_DIR", dirs.config_path())
         .env("S247_DATA_DIR", dirs.data_path())
         .env("S247_OLLAMA_URL", server.url())
+        .env("S247_CLAUDE_CMD", "__s247_test_disabled__")
         .args(["status", "--json", "-vvv"])
         .output()
         .expect("run status json -vvv");

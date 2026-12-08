@@ -316,13 +316,14 @@ fn deleting_document_cascades_and_active_views_filter_inactive_rows() {
         "chunk_embeddings",
         "document_url_aliases",
         "document_links",
+        "chunks_fts",
     ] {
         let count: i64 = conn
             .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
             .expect("count table");
-        if table == "document_chunks" {
+        if matches!(table, "document_chunks" | "chunks_fts") {
             // doc_b still has 1 chunk
-            assert_eq!(count, 1);
+            assert_eq!(count, 1, "expected 1 row left in {table}");
         } else {
             assert_eq!(count, 0, "expected 0 rows left in {table}");
         }

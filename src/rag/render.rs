@@ -3,6 +3,7 @@ use std::fmt::Write as _;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::llm::InferenceBackend;
 use crate::rag::AnswerMode;
 
 /// Groundedness classification of a generated answer.
@@ -32,6 +33,7 @@ pub struct AnswerView {
     pub response_type: ResponseType,
     pub sources: Vec<SourceView>,
     pub model: String,
+    pub inference: InferenceBackend,
 }
 
 /// Renders the terminal header banner and following blank line.
@@ -86,7 +88,12 @@ pub fn render_footer(view: &AnswerView) -> String {
         ResponseType::InsufficientDocumentation => "Insufficient documentation",
     };
 
-    let _ = writeln!(out, "AI inference: Local Ollama ({})", view.model);
+    let _ = writeln!(
+        out,
+        "AI inference: {} ({})",
+        view.inference.display_label(),
+        view.model
+    );
     let _ = writeln!(out, "Response type: {response_label}");
     out
 }
@@ -103,7 +110,7 @@ pub fn render_json(view: &AnswerView) -> serde_json::Value {
         "response_type": view.response_type,
         "sources": sorted_sources,
         "model": view.model,
-        "inference": "local_ollama",
+        "inference": view.inference.as_json_str(),
     })
 }
 
@@ -115,6 +122,7 @@ mod tests {
         AnswerView, ResponseType, SourceView, display_section, render_footer, render_header,
         render_json,
     };
+    use crate::llm::InferenceBackend;
     use crate::rag::AnswerMode;
 
     #[test]
@@ -150,6 +158,7 @@ mod tests {
                 },
             ],
             model: "llama3.2".to_owned(),
+            inference: InferenceBackend::LocalOllama,
         };
 
         let expected = "\nSources:\n\
@@ -173,6 +182,7 @@ Response type: Documentation-grounded\n";
             response_type: ResponseType::InsufficientDocumentation,
             sources: Vec::new(),
             model: "llama3.2".to_owned(),
+            inference: InferenceBackend::LocalOllama,
         };
 
         let expected = "\nAI inference: Local Ollama (llama3.2)\n\
@@ -197,6 +207,7 @@ Response type: Insufficient documentation\n";
                 score: 0.42,
             }],
             model: "qwen3.5:4b".to_owned(),
+            inference: InferenceBackend::LocalOllama,
         };
 
         let expected = "\nClosest documentation sections:\n\
@@ -223,6 +234,7 @@ Response type: Insufficient documentation\n";
                 score: 0.91,
             }],
             model: "llama3.2".to_owned(),
+            inference: InferenceBackend::LocalOllama,
         };
 
         assert_eq!(
@@ -283,6 +295,7 @@ Response type: Insufficient documentation\n";
                 score: 0.92,
             }],
             model: "llama3.2".to_owned(),
+            inference: InferenceBackend::LocalOllama,
         };
 
         let expected = "\nSources:\n\
@@ -297,5 +310,23 @@ Response type: Documentation-grounded\n";
             json_val["sources"][0]["section_path"],
             "How to install the Windows Full-stack agent > Installation steps"
         );
+    }
+
+    #[test]
+    fn claude_inference_renders_honest_footer_and_json() {
+        let view = AnswerView {
+            question: "How do alerts work?".to_owned(),
+            mode: AnswerMode::Ask,
+            body: "Configure alerts [1].".to_owned(),
+            response_type: ResponseType::DocumentationGrounded,
+            sources: Vec::new(),
+            model: "claude-opus-5-5".to_owned(),
+            inference: InferenceBackend::ClaudeCli,
+        };
+        let footer = render_footer(&view);
+        assert!(footer.contains("AI inference: Claude Code (claude-opus-5-5)\n"));
+        let json_val = render_json(&view);
+        assert_eq!(json_val["inference"], "claude_cli");
+        assert_eq!(json_val["model"], "claude-opus-5-5");
     }
 }

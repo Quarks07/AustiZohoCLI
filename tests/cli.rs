@@ -2,7 +2,7 @@
 
 mod common;
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::process::{Output, Stdio};
 
 fn run_s247(args: &[&str]) -> Output {
@@ -29,7 +29,7 @@ fn help_describes_the_tool() {
     assert!(stdout.contains("Usage: s247"));
 
     for cmd_name in [
-        "status", "config", "update", "docs", "index", "search", "ask", "explain", "chat",
+        "status", "config", "update", "docs", "index", "search", "ask", "explain", "chat", "mcp",
     ] {
         assert!(
             stdout.contains(cmd_name),
@@ -45,6 +45,8 @@ fn help_describes_the_tool() {
         "--config",
         "--data-dir",
         "--ollama-url",
+        "--local-only",
+        "--backend",
     ] {
         assert!(
             stdout.contains(flag),
@@ -68,11 +70,25 @@ fn subcommand_helps_list_nested_commands() {
 }
 
 #[test]
-fn no_arguments_prints_help_and_exits_with_usage_code() {
-    let out = run_s247(&[]);
-    assert_eq!(out.status.code(), Some(2));
-    let stderr = String::from_utf8(out.stderr).expect("stderr is UTF-8");
-    assert!(stderr.contains("Usage: s247"));
+fn no_arguments_launches_interactive_session() {
+    let (mut cmd, _dirs) = common::s247();
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn bare s247");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(b"/help\n/exit\n")
+        .expect("write stdin");
+    let out = child.wait_with_output().expect("wait");
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8(out.stdout).expect("stdout is UTF-8");
+    assert!(stdout.contains("/status"));
+    assert!(stdout.contains("/exit"));
 }
 
 #[test]

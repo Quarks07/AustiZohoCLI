@@ -35,6 +35,44 @@ const DEFAULT_RESPECT_HEADINGS: bool = true;
 const DEFAULT_TOP_K: u32 = 5;
 /// Calibrated with scripts/eval.py on the real docs: on-topic top scores >= 0.755, off-topic <= 0.654.
 const DEFAULT_MIN_SCORE: f64 = 0.70;
+const DEFAULT_CLAUDE_COMMAND: &str = "claude";
+const DEFAULT_CLAUDE_TIMEOUT_SECS: u64 = 60;
+
+/// Configured LLM backend routing mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LlmBackend {
+    #[default]
+    Auto,
+    Claude,
+    Ollama,
+}
+
+impl LlmBackend {
+    /// Returns the lowercase string name for this backend mode.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Claude => "claude",
+            Self::Ollama => "ollama",
+        }
+    }
+
+    fn parse_str(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "claude" => Some(Self::Claude),
+            "ollama" => Some(Self::Ollama),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for LlmBackend {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
 
 /// CLI flags that override configuration loading.
 #[derive(Debug, Clone, Default)]
@@ -42,6 +80,8 @@ pub struct CliConfigOverrides {
     pub config_path: Option<PathBuf>,
     pub data_dir: Option<String>,
     pub ollama_url: Option<String>,
+    pub backend: Option<LlmBackend>,
+    pub local_only: bool,
 }
 
 /// Errors produced while locating, parsing, merging, or validating configuration.
@@ -137,10 +177,44 @@ pub struct ConfigFileInfo {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Config {
     pub ollama: OllamaConfig,
+    pub llm: LlmConfig,
     pub paths: PathsConfig,
     pub crawl: CrawlConfig,
     pub chunking: ChunkingConfig,
     pub retrieval: RetrievalConfig,
+}
+
+impl Config {
+    /// Returns the active LLM routing mode after applying the `local_only` compliance lock.
+    pub fn effective_llm_backend(&self) -> LlmBackend {
+        if self.llm.local_only {
+            LlmBackend::Ollama
+        } else {
+            self.llm.backend
+        }
+    }
+}
+
+/// LLM routing and Claude CLI integration settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LlmConfig {
+    pub backend: LlmBackend,
+    pub local_only: bool,
+    pub claude_command: String,
+    pub claude_model: String,
+    pub claude_timeout_secs: u64,
+}
+
+impl Default for LlmConfig {
+    fn default() -> Self {
+        Self {
+            backend: LlmBackend::Auto,
+            local_only: false,
+            claude_command: DEFAULT_CLAUDE_COMMAND.to_owned(),
+            claude_model: String::new(),
+            claude_timeout_secs: DEFAULT_CLAUDE_TIMEOUT_SECS,
+        }
+    }
 }
 
 /// Ollama configuration section.
@@ -242,10 +316,21 @@ impl Default for RetrievalConfig {
 #[serde(deny_unknown_fields)]
 struct PartialConfig {
     ollama: Option<PartialOllamaConfig>,
+    llm: Option<PartialLlmConfig>,
     paths: Option<PartialPathsConfig>,
     crawl: Option<PartialCrawlConfig>,
     chunking: Option<PartialChunkingConfig>,
     retrieval: Option<PartialRetrievalConfig>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PartialLlmConfig {
+    backend: Option<String>,
+    local_only: Option<bool>,
+    claude_command: Option<String>,
+    claude_model: Option<String>,
+    claude_timeout_secs: Option<u64>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -322,7 +407,7 @@ impl ConfigReport {
     /// Returns all effective config keys with their natural JSON values and sources.
     pub fn value_map(&self) -> BTreeMap<&'static str, ConfigValueEntry> {
         let mut map = BTreeMap::new();
-        let pairs: [(&'static str, serde_json::Value); 20] = [
+        let pairs: [(&'static str, serde_json::Value); 25] = [
             ("ollama.base_url", json!(self.config.ollama.base_url)),
             (
                 "ollama.embedding_model",
@@ -336,6 +421,14 @@ impl ConfigReport {
             (
                 "ollama.request_timeout_secs",
                 json!(self.config.ollama.request_timeout_secs),
+            ),
+            ("llm.backend", json!(self.config.llm.backend.as_str())),
+            ("llm.local_only", json!(self.config.llm.local_only)),
+            ("llm.claude_command", json!(self.config.llm.claude_command)),
+            ("llm.claude_model", json!(self.config.llm.claude_model)),
+            (
+                "llm.claude_timeout_secs",
+                json!(self.config.llm.claude_timeout_secs),
             ),
             ("paths.data_dir", json!(self.config.paths.data_dir)),
             ("crawl.seed_urls", json!(self.config.crawl.seed_urls)),
@@ -445,15 +538,29 @@ pub(crate) fn load_with(
 
     let mut config = Config::default();
     let mut sources = default_sources();
+    let mut raw_backend: Option<String> = None;
+    let mut raw_local_only: Option<String> = None;
 
     if let Some(partial) = partial_file {
-        apply_partial(&mut config, &mut sources, partial);
+        apply_partial(&mut config, &mut sources, &mut raw_backend, partial);
     }
 
-    apply_env(&mut config, &mut sources, env);
-    apply_cli(&mut config, &mut sources, overrides)?;
+    apply_env(
+        &mut config,
+        &mut sources,
+        &mut raw_backend,
+        &mut raw_local_only,
+        env,
+    );
+    apply_cli(&mut config, &mut sources, &mut raw_backend, overrides)?;
 
-    let endpoint = validate_config(&mut config, &sources, &config_file_path)?;
+    let endpoint = validate_config(
+        &mut config,
+        &sources,
+        &config_file_path,
+        raw_backend.as_deref(),
+        raw_local_only.as_deref(),
+    )?;
 
     let data_dir_origin = source_of(&sources, "paths.data_dir").error_origin(&config_file_path);
     let data_dir =
@@ -518,6 +625,11 @@ fn default_sources() -> BTreeMap<&'static str, Source> {
         "ollama.chat_model",
         "ollama.probe_timeout_secs",
         "ollama.request_timeout_secs",
+        "llm.backend",
+        "llm.local_only",
+        "llm.claude_command",
+        "llm.claude_model",
+        "llm.claude_timeout_secs",
         "paths.data_dir",
         "crawl.seed_urls",
         "crawl.allowed_host",
@@ -553,8 +665,43 @@ fn apply_opt<T>(
 fn apply_partial(
     config: &mut Config,
     sources: &mut BTreeMap<&'static str, Source>,
+    raw_backend: &mut Option<String>,
     partial: PartialConfig,
 ) {
+    if let Some(l) = partial.llm {
+        if let Some(backend) = l.backend {
+            *raw_backend = Some(backend);
+            sources.insert("llm.backend", Source::File);
+        }
+        apply_opt(
+            &mut config.llm.local_only,
+            sources,
+            "llm.local_only",
+            l.local_only,
+            Source::File,
+        );
+        apply_opt(
+            &mut config.llm.claude_command,
+            sources,
+            "llm.claude_command",
+            l.claude_command,
+            Source::File,
+        );
+        apply_opt(
+            &mut config.llm.claude_model,
+            sources,
+            "llm.claude_model",
+            l.claude_model,
+            Source::File,
+        );
+        apply_opt(
+            &mut config.llm.claude_timeout_secs,
+            sources,
+            "llm.claude_timeout_secs",
+            l.claude_timeout_secs,
+            Source::File,
+        );
+    }
     if let Some(o) = partial.ollama {
         apply_opt(
             &mut config.ollama.base_url,
@@ -720,7 +867,13 @@ fn apply_env_var(
     }
 }
 
-fn apply_env(config: &mut Config, sources: &mut BTreeMap<&'static str, Source>, env: &EnvSnapshot) {
+fn apply_env(
+    config: &mut Config,
+    sources: &mut BTreeMap<&'static str, Source>,
+    raw_backend: &mut Option<String>,
+    raw_local_only: &mut Option<String>,
+    env: &EnvSnapshot,
+) {
     apply_env_var(
         &mut config.ollama.base_url,
         sources,
@@ -742,6 +895,28 @@ fn apply_env(config: &mut Config, sources: &mut BTreeMap<&'static str, Source>, 
         "S247_CHAT_MODEL",
         "ollama.chat_model",
     );
+    if let Some(val) = env.get("S247_LLM_BACKEND") {
+        *raw_backend = Some(val.to_owned());
+        sources.insert("llm.backend", Source::Env("S247_LLM_BACKEND"));
+    }
+    if let Some(val) = env.get("S247_LOCAL_ONLY") {
+        *raw_local_only = Some(val.to_owned());
+        sources.insert("llm.local_only", Source::Env("S247_LOCAL_ONLY"));
+    }
+    apply_env_var(
+        &mut config.llm.claude_command,
+        sources,
+        env,
+        "S247_CLAUDE_CMD",
+        "llm.claude_command",
+    );
+    apply_env_var(
+        &mut config.llm.claude_model,
+        sources,
+        env,
+        "S247_CLAUDE_MODEL",
+        "llm.claude_model",
+    );
     apply_env_var(
         &mut config.paths.data_dir,
         sources,
@@ -754,11 +929,20 @@ fn apply_env(config: &mut Config, sources: &mut BTreeMap<&'static str, Source>, 
 fn apply_cli(
     config: &mut Config,
     sources: &mut BTreeMap<&'static str, Source>,
+    raw_backend: &mut Option<String>,
     overrides: &CliConfigOverrides,
 ) -> Result<(), ConfigError> {
     if let Some(url) = &overrides.ollama_url {
         config.ollama.base_url = url.clone();
         sources.insert("ollama.base_url", Source::Flag("--ollama-url"));
+    }
+    if let Some(backend) = overrides.backend {
+        *raw_backend = Some(backend.as_str().to_owned());
+        sources.insert("llm.backend", Source::Flag("--backend"));
+    }
+    if overrides.local_only {
+        config.llm.local_only = true;
+        sources.insert("llm.local_only", Source::Flag("--local-only"));
     }
     if let Some(dir) = &overrides.data_dir {
         if dir.trim().is_empty() {
@@ -811,7 +995,16 @@ fn validate_config(
     config: &mut Config,
     sources: &BTreeMap<&'static str, Source>,
     file_path: &Path,
+    raw_backend: Option<&str>,
+    raw_local_only: Option<&str>,
 ) -> Result<OllamaEndpoint, ConfigError> {
+    validate_llm(
+        &mut config.llm,
+        sources,
+        file_path,
+        raw_backend,
+        raw_local_only,
+    )?;
     let url_origin = source_of(sources, "ollama.base_url").error_origin(file_path);
     let endpoint = OllamaEndpoint::parse(&config.ollama.base_url).map_err(|reason| {
         ConfigError::InvalidUrl {
@@ -858,6 +1051,75 @@ fn validate_config(
     validate_retrieval(&config.retrieval, sources, file_path)?;
 
     Ok(endpoint)
+}
+
+fn validate_llm(
+    llm: &mut LlmConfig,
+    sources: &BTreeMap<&'static str, Source>,
+    file_path: &Path,
+    raw_backend: Option<&str>,
+    raw_local_only: Option<&str>,
+) -> Result<(), ConfigError> {
+    if let Some(raw) = raw_backend {
+        let Some(parsed) = LlmBackend::parse_str(raw) else {
+            return Err(ConfigError::InvalidValue {
+                key: "llm.backend",
+                value: raw.to_owned(),
+                origin: source_of(sources, "llm.backend").error_origin(file_path),
+                reason: "must be one of: auto, claude, ollama".to_owned(),
+            });
+        };
+        llm.backend = parsed;
+    }
+
+    if let Some(raw) = raw_local_only
+        && source_of(sources, "llm.local_only") != Source::Flag("--local-only")
+    {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "true" | "1" | "yes" => llm.local_only = true,
+            "false" | "0" | "no" => llm.local_only = false,
+            _ => {
+                return Err(ConfigError::InvalidValue {
+                    key: "llm.local_only",
+                    value: raw.to_owned(),
+                    origin: source_of(sources, "llm.local_only").error_origin(file_path),
+                    reason: "must be a boolean (true or false)".to_owned(),
+                });
+            }
+        }
+    }
+
+    let cmd_trimmed = llm.claude_command.trim().to_owned();
+    if cmd_trimmed.is_empty() {
+        return Err(ConfigError::InvalidValue {
+            key: "llm.claude_command",
+            value: llm.claude_command.clone(),
+            origin: source_of(sources, "llm.claude_command").error_origin(file_path),
+            reason: "must not be empty".to_owned(),
+        });
+    }
+    llm.claude_command = cmd_trimmed;
+
+    let model_trimmed = llm.claude_model.trim().to_owned();
+    if model_trimmed.chars().any(char::is_whitespace) {
+        return Err(ConfigError::InvalidValue {
+            key: "llm.claude_model",
+            value: llm.claude_model.clone(),
+            origin: source_of(sources, "llm.claude_model").error_origin(file_path),
+            reason: "model name must not contain whitespace".to_owned(),
+        });
+    }
+    llm.claude_model = model_trimmed;
+
+    if !(1..=3600).contains(&llm.claude_timeout_secs) {
+        return Err(ConfigError::InvalidValue {
+            key: "llm.claude_timeout_secs",
+            value: llm.claude_timeout_secs.to_string(),
+            origin: source_of(sources, "llm.claude_timeout_secs").error_origin(file_path),
+            reason: "must be between 1 and 3600".to_owned(),
+        });
+    }
+    Ok(())
 }
 
 fn validate_crawl(
@@ -1056,6 +1318,7 @@ top_k = 10
             config_path: None,
             data_dir: Some(tmp.path().join("flag_data").to_string_lossy().into_owned()),
             ollama_url: Some("http://LOCALHOST:11434/".to_owned()),
+            ..CliConfigOverrides::default()
         };
 
         let report = load_with(&overrides, &env, None, tmp.path()).expect("load");

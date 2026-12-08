@@ -353,6 +353,7 @@ fn cli_ask_and_explain_human_and_json_end_to_end() {
         .env("S247_CONFIG_DIR", dirs.config_path())
         .env("S247_DATA_DIR", dirs.data_path())
         .env("S247_OLLAMA_URL", server.url())
+        .env("S247_CLAUDE_CMD", "__s247_test_disabled__")
         .args(["--json", "ask", "Configure alert settings"])
         .output()
         .expect("run ask json");
@@ -383,6 +384,7 @@ fn cli_ask_and_explain_human_and_json_end_to_end() {
         .env("S247_CONFIG_DIR", dirs.config_path())
         .env("S247_DATA_DIR", dirs.data_path())
         .env("S247_OLLAMA_URL", server.url())
+        .env("S247_CLAUDE_CMD", "__s247_test_disabled__")
         .args(["explain", "Alert settings"])
         .output()
         .expect("run explain");

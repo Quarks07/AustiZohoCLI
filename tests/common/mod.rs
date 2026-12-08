@@ -44,9 +44,13 @@ pub fn s247() -> (Command, TempDirs) {
     cmd.env("S247_CONFIG_DIR", dirs.config.path())
         .env("S247_DATA_DIR", dirs.data.path())
         .env("S247_OLLAMA_URL", closed_port_url())
+        .env("S247_CLAUDE_CMD", "__s247_test_disabled__")
         .env_remove("S247_LOG")
         .env_remove("S247_CHAT_MODEL")
-        .env_remove("S247_EMBEDDING_MODEL");
+        .env_remove("S247_EMBEDDING_MODEL")
+        .env_remove("S247_LLM_BACKEND")
+        .env_remove("S247_LOCAL_ONLY")
+        .env_remove("S247_CLAUDE_MODEL");
     (cmd, dirs)
 }
 

@@ -3,10 +3,114 @@
 use std::collections::HashMap;
 
 use rusqlite::Connection;
+use serde::Serialize;
 
 use crate::retrieval::cosine::{self, Candidate};
 use crate::retrieval::embedder::{EmbedError, EmbeddingProvider};
+use crate::retrieval::fts;
 use crate::storage::embeddings::{self, StoredVector};
+
+/// Retrieval mechanism used to produce search hits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RetrievalMode {
+    Semantic,
+    Fts5,
+}
+
+impl RetrievalMode {
+    /// Returns the lowercase identifier used in JSON and status output.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Semantic => "semantic",
+            Self::Fts5 => "fts5",
+        }
+    }
+}
+
+/// Ranked search result with the retrieval mode that found it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RetrievalOutcome {
+    pub mode: RetrievalMode,
+    pub hits: Vec<SearchHit>,
+}
+
+/// Abstracts chunk retrieval so `rag::answer` works with semantic embeddings or FTS5 fallback.
+pub trait ChunkRetriever {
+    fn retrieve(
+        &self,
+        conn: &Connection,
+        query: &str,
+        top_k: usize,
+    ) -> Result<RetrievalOutcome, EmbedError>;
+}
+
+/// Semantic-only retriever wrapping an [`EmbeddingProvider`].
+pub struct SemanticRetriever<'a>(pub &'a dyn EmbeddingProvider);
+
+impl ChunkRetriever for SemanticRetriever<'_> {
+    fn retrieve(
+        &self,
+        conn: &Connection,
+        query: &str,
+        top_k: usize,
+    ) -> Result<RetrievalOutcome, EmbedError> {
+        let hits = search_chunks(conn, self.0, query, top_k, None)?;
+        Ok(RetrievalOutcome {
+            mode: RetrievalMode::Semantic,
+            hits,
+        })
+    }
+}
+
+/// Semantic retriever that falls back seamlessly to SQLite FTS5 when embeddings or Ollama are unavailable.
+pub struct HybridFallbackRetriever<'a> {
+    pub embedder: Option<&'a dyn EmbeddingProvider>,
+    pub has_embeddings: bool,
+    pub threshold: Option<f64>,
+    pub allow_single_term_or: bool,
+}
+
+impl ChunkRetriever for HybridFallbackRetriever<'_> {
+    fn retrieve(
+        &self,
+        conn: &Connection,
+        query: &str,
+        top_k: usize,
+    ) -> Result<RetrievalOutcome, EmbedError> {
+        if self.has_embeddings
+            && let Some(embedder) = self.embedder
+        {
+            match search_chunks(conn, embedder, query, top_k, self.threshold) {
+                Ok(hits) => {
+                    return Ok(RetrievalOutcome {
+                        mode: RetrievalMode::Semantic,
+                        hits,
+                    });
+                }
+                Err(EmbedError::Ollama(err)) => {
+                    tracing::debug!(
+                        error = %err,
+                        "Ollama embedding unavailable during search; falling back to SQLite FTS5"
+                    );
+                }
+                Err(err) => return Err(err),
+            }
+        }
+
+        let hits = fts::search_fts(
+            conn,
+            query,
+            top_k,
+            self.threshold,
+            self.allow_single_term_or,
+        )?;
+        Ok(RetrievalOutcome {
+            mode: RetrievalMode::Fts5,
+            hits,
+        })
+    }
+}
 
 /// Ranked semantic search result returned by [`search_chunks`].
 #[derive(Debug, Clone, PartialEq)]

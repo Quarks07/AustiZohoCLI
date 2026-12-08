@@ -290,6 +290,7 @@ fn run_chat_with_stdin(
         .env("S247_CONFIG_DIR", dirs.config_path())
         .env("S247_DATA_DIR", dirs.data_path())
         .env("S247_OLLAMA_URL", ollama_url)
+        .env("S247_CLAUDE_CMD", "__s247_test_disabled__")
         .env_remove("S247_LOG")
         .env_remove("S247_CHAT_MODEL")
         .env_remove("S247_EMBEDDING_MODEL")

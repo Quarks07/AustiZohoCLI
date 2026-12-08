@@ -7,6 +7,7 @@ use thiserror::Error;
 
 use crate::config::ConfigError;
 use crate::crawler::error::CrawlError;
+use crate::llm::claude::ClaudeError;
 use crate::logging::LogFilterError;
 use crate::ollama::OllamaError;
 use crate::output::{self, OutputMode};
@@ -25,6 +26,9 @@ pub enum AppError {
 
     #[error(transparent)]
     Ollama(#[from] OllamaError),
+
+    #[error(transparent)]
+    Claude(#[from] ClaudeError),
 
     #[error(transparent)]
     Io(#[from] io::Error),
@@ -64,6 +68,7 @@ impl AppError {
             Self::Config(_)
             | Self::LogFilter(_)
             | Self::Ollama(_)
+            | Self::Claude(_)
             | Self::Io(_)
             | Self::Storage(_)
             | Self::Lock(_)
@@ -79,6 +84,7 @@ impl AppError {
         match self {
             Self::Config(_) | Self::LogFilter(_) => "config",
             Self::Ollama(_) => "ollama",
+            Self::Claude(_) => "claude",
             Self::Io(_) => "io",
             Self::Storage(_) => "storage",
             Self::Lock(_) => "busy",

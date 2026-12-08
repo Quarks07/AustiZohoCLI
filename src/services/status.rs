@@ -5,7 +5,9 @@ use std::time::Duration;
 
 use serde::Serialize;
 
-use crate::config::{ConfigFileInfo, ConfigFileState, ConfigReport};
+use crate::config::{ConfigFileInfo, ConfigFileState, ConfigReport, LlmBackend};
+use crate::env::EnvSnapshot;
+use crate::llm::claude::{ClaudeCliClient, ClaudeCliConfig};
 use crate::ollama::{
     DEFAULT_OLLAMA_URL, ModelInfo, OllamaClient, OllamaError, Timeouts, has_model,
 };
@@ -159,10 +161,20 @@ pub struct StatusReport {
     pub components: Vec<StatusComponent>,
     pub setup_steps: Vec<String>,
     pub ready: bool,
+    pub llm_backend: LlmBackend,
+    pub local_only: bool,
+    pub claude_available: bool,
+    pub retrieval_mode: &'static str,
 }
 
-/// Probes Ollama and constructs the full read-only `StatusReport`.
+/// Probes Ollama (using current process environment for Claude CLI lookup) and constructs `StatusReport`.
 pub fn collect_status(config_report: &ConfigReport) -> StatusReport {
+    let env = EnvSnapshot::capture();
+    collect_status_with_env(config_report, &env)
+}
+
+/// Probes Ollama and Claude CLI availability and constructs the full read-only `StatusReport`.
+pub fn collect_status_with_env(config_report: &ConfigReport, env: &EnvSnapshot) -> StatusReport {
     let timeouts = Timeouts {
         probe: Duration::from_secs(config_report.config.ollama.probe_timeout_secs),
         request: Duration::from_secs(config_report.config.ollama.request_timeout_secs),
@@ -173,7 +185,22 @@ pub fn collect_status(config_report: &ConfigReport) -> StatusReport {
             reason: err.to_string(),
         },
     };
-    build_report(config_report, Os::current(), &probe)
+    let effective_backend = config_report.config.effective_llm_backend();
+    let claude_available =
+        if config_report.config.llm.local_only || effective_backend == LlmBackend::Ollama {
+            false
+        } else {
+            ClaudeCliClient::discover(
+                ClaudeCliConfig {
+                    command: config_report.config.llm.claude_command.clone(),
+                    model: config_report.config.llm.claude_model.clone(),
+                    timeout: Duration::from_secs(config_report.config.llm.claude_timeout_secs),
+                },
+                env,
+            )
+            .is_available()
+        };
+    build_report_with_claude(config_report, Os::current(), &probe, claude_available)
 }
 
 /// Probes `/api/version` and `/api/tags` on an `OllamaClient`.
@@ -213,8 +240,18 @@ fn probe_from_error(err: OllamaError) -> OllamaProbe {
     }
 }
 
-/// Builds a `StatusReport` from config, OS, and a precomputed `OllamaProbe`.
+/// Builds a `StatusReport` from config, OS, and a precomputed `OllamaProbe` (assuming Claude CLI unavailable).
 pub fn build_report(config_report: &ConfigReport, os: Os, probe: &OllamaProbe) -> StatusReport {
+    build_report_with_claude(config_report, os, probe, false)
+}
+
+/// Builds a `StatusReport` from config, OS, `OllamaProbe`, and Claude CLI availability.
+pub fn build_report_with_claude(
+    config_report: &ConfigReport,
+    os: Os,
+    probe: &OllamaProbe,
+    claude_available: bool,
+) -> StatusReport {
     let version = env!("CARGO_PKG_VERSION").to_owned();
     let data_dir = inspect_data_dir(&config_report.paths.data_dir);
     let url = config_report.endpoint.as_str();
@@ -311,36 +348,108 @@ pub fn build_report(config_report: &ConfigReport, os: Os, probe: &OllamaProbe) -
         KnowledgeBaseProbe::Error(_) => (0, 0, 0, true),
     };
 
-    let (search_state, search_detail) = if embed_state != ComponentState::Available {
+    let effective_backend = config_report.config.effective_llm_backend();
+    let local_only = config_report.config.llm.local_only;
+
+    let (claude_state, claude_detail) = if local_only {
         (
-            ComponentState::Unavailable,
-            "needs the embedding model".to_owned(),
+            ComponentState::Configured,
+            "disabled (--local-only)".to_owned(),
         )
-    } else if db_errored {
+    } else if effective_backend == LlmBackend::Ollama {
         (
-            ComponentState::Unavailable,
-            "database unavailable".to_owned(),
+            ComponentState::Configured,
+            "disabled (llm.backend = ollama)".to_owned(),
         )
-    } else if active_chunks == 0 || embedded_current == 0 {
-        (ComponentState::Configured, "nothing indexed yet".to_owned())
-    } else if embedded_current < active_chunks {
+    } else if claude_available {
         (
             ComponentState::Available,
             format!(
-                "{embedded_current}/{active_chunks} chunks embedded; run `s247 index` to finish"
+                "{} (primary in {} mode)",
+                config_report.config.llm.claude_command,
+                effective_backend.as_str()
             ),
         )
     } else {
         (
-            ComponentState::Operational,
-            format!("{active_chunks}/{active_chunks} chunks embedded with {embedding_name}"),
+            ComponentState::Unavailable,
+            format!(
+                "{} not found (falling back to Ollama)",
+                config_report.config.llm.claude_command
+            ),
         )
     };
 
-    let (answers_state, answers_detail) = if matches!(
+    let (search_state, search_detail, retrieval_mode) = if embed_state == ComponentState::Available
+        && !db_errored
+        && active_chunks > 0
+        && embedded_current > 0
+    {
+        if embedded_current < active_chunks {
+            (
+                ComponentState::Available,
+                format!(
+                    "{embedded_current}/{active_chunks} chunks embedded; run `s247 index` to finish"
+                ),
+                "semantic",
+            )
+        } else {
+            (
+                ComponentState::Operational,
+                format!("{active_chunks}/{active_chunks} chunks embedded with {embedding_name}"),
+                "semantic",
+            )
+        }
+    } else if db_errored {
+        (
+            ComponentState::Unavailable,
+            "database unavailable".to_owned(),
+            "unavailable",
+        )
+    } else if active_chunks > 0 && embed_state != ComponentState::Available {
+        (
+            ComponentState::Available,
+            "SQLite FTS5 keyword fallback (Ollama embedding unavailable)".to_owned(),
+            "fts5",
+        )
+    } else if embed_state != ComponentState::Available {
+        (
+            ComponentState::Unavailable,
+            "needs the embedding model".to_owned(),
+            "unavailable",
+        )
+    } else {
+        (
+            ComponentState::Configured,
+            "nothing indexed yet".to_owned(),
+            "fts5",
+        )
+    };
+
+    let (answers_state, answers_detail) = if claude_available
+        && !local_only
+        && effective_backend != LlmBackend::Ollama
+        && !db_errored
+        && active_docs > 0
+    {
+        if chat_state == ComponentState::Available {
+            (
+                ComponentState::Operational,
+                "Claude CLI primary, Local Ollama fallback".to_owned(),
+            )
+        } else {
+            (
+                ComponentState::Operational,
+                format!("Claude CLI ({retrieval_mode} retrieval)"),
+            )
+        }
+    } else if claude_available && !local_only && effective_backend != LlmBackend::Ollama {
+        (ComponentState::Unavailable, "needs an index".to_owned())
+    } else if matches!(
         search_state,
         ComponentState::Operational | ComponentState::Available
     ) && chat_state == ComponentState::Available
+        && embedded_current > 0
     {
         (ComponentState::Operational, String::new())
     } else if chat_state != ComponentState::Available {
@@ -352,7 +461,12 @@ pub fn build_report(config_report: &ConfigReport, os: Os, probe: &OllamaProbe) -
         (ComponentState::Unavailable, "needs an index".to_owned())
     };
 
-    let mut setup_steps = setup_steps(os, probe, &missing, url);
+    let mut setup_steps =
+        if claude_available && !local_only && effective_backend != LlmBackend::Ollama {
+            Vec::new()
+        } else {
+            setup_steps(os, probe, &missing, url)
+        };
     if db_errored {
         setup_steps.push(format!(
             "Check or remove the unreadable database at {}",
@@ -362,16 +476,27 @@ pub fn build_report(config_report: &ConfigReport, os: Os, probe: &OllamaProbe) -
         if active_docs == 0 {
             setup_steps.push("Download the docs: s247 update".to_owned());
         }
-        if active_chunks == 0 || embedded_current < active_chunks {
+        if (active_chunks == 0 || embedded_current < active_chunks)
+            && !(claude_available && !local_only && effective_backend == LlmBackend::Claude)
+        {
             setup_steps.push("Build the search index: s247 index".to_owned());
         }
     }
 
-    let ready = ollama_state == ComponentState::Available
+    let ollama_ready = ollama_state == ComponentState::Available
         && embed_state == ComponentState::Available
         && chat_state == ComponentState::Available
         && active_docs > 0
         && embedded_current > 0;
+    let claude_ready = claude_available
+        && !local_only
+        && effective_backend != LlmBackend::Ollama
+        && active_docs > 0;
+    let ready = match effective_backend {
+        LlmBackend::Ollama => ollama_ready,
+        LlmBackend::Claude => claude_ready,
+        LlmBackend::Auto => ollama_ready || claude_ready,
+    };
 
     let knowledge_base = match kb_probe {
         KnowledgeBaseProbe::Ready(kb) => Some(kb),
@@ -449,6 +574,13 @@ pub fn build_report(config_report: &ConfigReport, os: Os, probe: &OllamaProbe) -
             detail: answers_detail,
             milestone: None,
         },
+        StatusComponent {
+            id: "claude_cli",
+            label: "Claude CLI",
+            state: claude_state,
+            detail: claude_detail,
+            milestone: None,
+        },
     ];
 
     StatusReport {
@@ -463,6 +595,10 @@ pub fn build_report(config_report: &ConfigReport, os: Os, probe: &OllamaProbe) -
         components,
         setup_steps,
         ready,
+        llm_backend: effective_backend,
+        local_only,
+        claude_available,
+        retrieval_mode,
     }
 }
 
@@ -671,7 +807,34 @@ impl StatusReport {
         }
 
         if self.ready {
-            let _ = writeln!(out, "\nReady: yes. Local AI is available.");
+            let ollama_ok = self
+                .components
+                .iter()
+                .find(|c| c.id == "chat_model")
+                .is_some_and(|c| c.state == ComponentState::Available)
+                && self
+                    .components
+                    .iter()
+                    .find(|c| c.id == "embedding_model")
+                    .is_some_and(|c| c.state == ComponentState::Available)
+                && self
+                    .knowledge_base
+                    .as_ref()
+                    .is_some_and(|kb| kb.embedded_current > 0);
+            if self.local_only || !self.claude_available || self.llm_backend == LlmBackend::Ollama {
+                let _ = writeln!(out, "\nReady: yes. Local AI is available.");
+            } else if ollama_ok {
+                let _ = writeln!(
+                    out,
+                    "\nReady: yes. Claude CLI primary with Local Ollama fallback."
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "\nReady: yes. Claude CLI is available (retrieval: {}).",
+                    self.retrieval_mode
+                );
+            }
         } else {
             let _ = writeln!(
                 out,
@@ -816,7 +979,8 @@ mod tests {
         assert_eq!(report.data_dir.state, ComponentState::Configured);
         assert!(report.knowledge_base.is_none());
         assert!(!report.ready);
-        assert_eq!(report.components.len(), 10);
+        assert_eq!(report.components.len(), 11);
+        assert_eq!(report.components[10].id, "claude_cli");
         assert!(report.components.iter().all(|c| c.milestone.is_none()));
         assert_eq!(report.components[3].id, "database");
         assert_eq!(report.components[3].state, ComponentState::Configured);

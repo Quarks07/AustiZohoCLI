@@ -4,19 +4,13 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 
 /// Top-level CLI definition for `s247`.
 #[derive(Debug, Parser)]
-#[command(
-    name = "s247",
-    version,
-    about,
-    long_about = None,
-    arg_required_else_help = true
-)]
+#[command(name = "s247", version, about, long_about = None)]
 pub struct Cli {
     #[command(flatten)]
     pub global: GlobalArgs,
 
     #[command(subcommand)]
-    pub command: Command,
+    pub command: Option<Command>,
 }
 
 /// Global options available before or after any subcommand.
@@ -45,6 +39,29 @@ pub struct GlobalArgs {
     /// Override the loopback Ollama base URL
     #[arg(long, value_name = "URL", global = true)]
     pub ollama_url: Option<String>,
+
+    /// Force local Ollama only and disable the Claude CLI backend
+    #[arg(long, global = true)]
+    pub local_only: bool,
+
+    /// Select LLM backend routing mode
+    #[arg(
+        long,
+        value_enum,
+        ignore_case = true,
+        value_name = "BACKEND",
+        global = true,
+        conflicts_with = "local_only"
+    )]
+    pub backend: Option<LlmBackendArg>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[value(rename_all = "lower")]
+pub enum LlmBackendArg {
+    Auto,
+    Claude,
+    Ollama,
 }
 
 /// Supported CLI subcommands.
@@ -76,6 +93,9 @@ pub enum Command {
 
     /// Start an interactive documentation chat session (M5)
     Chat,
+
+    /// Start an MCP stdio server for Claude Code
+    Mcp,
 }
 
 #[derive(Debug, Args)]
@@ -248,7 +268,7 @@ mod tests {
     fn parses_docs_list_status_case_insensitively() {
         let cli = Cli::try_parse_from(["s247", "docs", "list", "--status", "ACTIVE"])
             .expect("parse docs list");
-        let Command::Docs(docs) = cli.command else {
+        let Some(Command::Docs(docs)) = cli.command else {
             panic!("expected docs");
         };
         let DocsCommand::List(list) = docs.command else {
@@ -262,7 +282,7 @@ mod tests {
     fn parses_negative_search_threshold_and_rejects_out_of_range() {
         let cli = Cli::try_parse_from(["s247", "search", "alerts", "--threshold", "-0.5"])
             .expect("negative threshold");
-        let Command::Search(search) = cli.command else {
+        let Some(Command::Search(search)) = cli.command else {
             panic!("expected search");
         };
         assert_eq!(search.threshold, Some(-0.5));

@@ -16,11 +16,18 @@ pub struct Migration {
 }
 
 /// Embedded schema migrations applied by [`run_migrations`].
-pub const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    name: "initial",
-    sql: include_str!("../../migrations/0001_initial.sql"),
-}];
+pub const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "initial",
+        sql: include_str!("../../migrations/0001_initial.sql"),
+    },
+    Migration {
+        version: 2,
+        name: "fts5",
+        sql: include_str!("../../migrations/0002_fts5.sql"),
+    },
+];
 
 /// Applies all embedded [`MIGRATIONS`] to `conn`.
 pub fn run_migrations(conn: &Connection) -> Result<(), StorageError> {
@@ -151,7 +158,7 @@ mod tests {
         let count: i64 = conn
             .query_row("SELECT COUNT(*) FROM schema_migrations", [], |r| r.get(0))
             .expect("count");
-        assert_eq!(count, 1);
+        assert_eq!(count, i64::try_from(MIGRATIONS.len()).expect("len"));
 
         let (ver, name, checksum): (i64, String, String) = conn
             .query_row(

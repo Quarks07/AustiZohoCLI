@@ -1,13 +1,19 @@
 # Project context
 
-S247 (`s247`) is a local-first CLI that crawls the Site24x7 help docs, indexes them in SQLite with local Ollama embeddings, and answers questions with cited sources. The full spec is [docs/SPEC.md](docs/SPEC.md).
+S247 (`s247`) is a local-first Rust CLI and MCP stdio server that crawls approved Site24x7 help docs, stores chunks in SQLite (with FTS5 keyword indexing + local Ollama embeddings), and routes grounded answers between the local `claude` CLI and local Ollama (`--local-only` disables Claude). Start with [AGENTS.md](AGENTS.md) for codebase invariants and pointers, and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for internals.
 
 ## Authoritative documents and source
 
 | Concern | Owner |
 |---|---|
+| Agent guide & code invariants | [AGENTS.md](AGENTS.md) ([CLAUDE.md](CLAUDE.md) loads `@AGENTS.md`) |
+| Architecture, data flows, LLM routing, FTS5 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
+| MCP stdio server (`s247 mcp`) & tool contracts | [docs/MCP.md](docs/MCP.md) |
+| CLI usage, TOML config, env vars | [README.md](README.md) |
 | Product goals (user's brief) | [docs/PRODUCT_BRIEF.md](docs/PRODUCT_BRIEF.md) |
 | Product behavior, architecture, milestones | [docs/SPEC.md](docs/SPEC.md) |
+| Retrieval evaluation & security review | [docs/EVALUATION.md](docs/EVALUATION.md) |
+| Apple Silicon macOS install guide | [docs/INSTALL-macOS.md](docs/INSTALL-macOS.md) |
 | Dependencies and lint policy | `Cargo.toml`, `clippy.toml`, `rust-toolchain.toml` |
 | Portability guards | `tests/portability.rs` |
 | CI | `.github/workflows/ci.yml` |
@@ -29,7 +35,8 @@ cargo build --release
 | Must remain 100% portable to macOS Apple Silicon: `rustls` (no OpenSSL), `rusqlite` `bundled`, `directories` for paths with `S247_DATA_DIR` / `S247_CONFIG_DIR` overrides | All code | 2026-12-08 | `tests/portability.rs` passes; macOS CI job green |
 | Never have two files or fixtures that differ only by capital letters | Repo and tests | 2026-12-08 | `no_two_paths_differ_only_by_case` test |
 | Crawl scope is strictly `https://www.site24x7.com/help/` only; no regional domains (`.eu`, `.in`, ...) | Crawler defaults | 2026-12-08 | Scope tests; default config |
-| Local AI only, loopback Ollama only; never pull models without asking | Ollama clients | 2026-12-08 | Loopback/no-proxy tests |
+| Local Ollama stays loopback-only and no-proxy; `--local-only` / `S247_LOCAL_ONLY=true` disables Claude CLI; `auto` mode tries local `claude` CLI and falls back silently to Ollama; footers/JSON report the true backend | `llm/`, `ollama/`, `rag/`, `config/` | 2026-12-09 | Loopback/no-proxy tests and Claude/--local-only tests |
+| Running bare `s247` opens the interactive terminal session; `s247 mcp` serves MCP stdio tools with zero-Ollama FTS5 retrieval fallback | `cli.rs`, `services/chat.rs`, `mcp/`, `retrieval/fts.rs` | 2026-12-09 | `tests/cli.rs`, `tests/claude_and_mcp_cli.rs` |
 | Main goal: it must work on the Apple Silicon Mac, with every CLI command and local Ollama answers. The StrangeQuarks07 Ollama setup is only for temporary testing | Whole project | 2026-12-08 | macOS CI green; Mac install guide; all commands work against local Ollama |
 | Do not install Ollama or run an Ollama container on quarks07 (the NAS); GPU Ollama runs on StrangeQuarks07 and is tunneled to the NAS at `127.0.0.1:11434` | Dev environment | 2026-12-08 | No Ollama on the NAS |
 | Default LLM in config is `llama3.2` (Mac target); dev testing uses `qwen3.5:4b` and `llama3.2` on StrangeQuarks07 | Config defaults, local dev config | 2026-12-08 | `s247 config show` |
@@ -56,5 +63,5 @@ cargo build --release
 
 ## Implementation choices and open decisions
 
-- M0 keeps `directories`, `reqwest`, and `rusqlite` in `[dev-dependencies]` (used only by the portability tests). Each moves to `[dependencies]` with the same features in the milestone that first uses it.
-- reqwest 0.13 `rustls` feature uses the aws-lc-rs provider and the OS certificate verifier. `system-proxy` is off.
+- Runtime dependencies are kept pure-Rust / self-contained (`directories`, `reqwest` with `rustls` using aws-lc-rs + OS verifier and `system-proxy` off, `rusqlite` `bundled`, `tempfile`, `scraper`, `clap`); `[dev-dependencies]` (`proptest`, `tiny_http`) stay strictly offline.
+- Target `cargo build --release` works identically across Windows x86_64, Linux x86_64, and Apple Silicon macOS with `s247 --help`, `s247` interactive shell default, `s247 mcp` stdio JSON-RPC, and offline `cargo test`.
