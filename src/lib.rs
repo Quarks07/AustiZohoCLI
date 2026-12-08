@@ -8,6 +8,7 @@ pub mod hashing;
 pub mod logging;
 pub mod ollama;
 pub mod output;
+pub mod retrieval;
 pub mod services;
 pub mod storage;
 
