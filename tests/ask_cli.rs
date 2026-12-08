@@ -310,6 +310,12 @@ fn cli_ask_and_explain_human_and_json_end_to_end() {
 
     let (mut ask_cmd, dirs) = common::s247();
     seed_corpus(&dirs.data_path(), true);
+    // The fake embeddings score below the calibrated default (0.70), so lower it here.
+    std::fs::write(
+        dirs.config_path().join("config.toml"),
+        "[retrieval]\nmin_score = 0.5\n",
+    )
+    .expect("write config");
 
     // 1. `s247 ask` human layout matches SPEC 12.3 and strips thinking.
     let ask_out = ask_cmd

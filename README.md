@@ -4,7 +4,7 @@
 
 `s247` is a local-first command-line tool that answers questions about the Site24x7 help documentation. It crawls the docs, stores them in SQLite, and uses a local Ollama server for embeddings and answers. Nothing leaves your machine to an external AI service.
 
-Status: milestone M5 (all CLI commands implemented). See [docs/SPEC.md](docs/SPEC.md).
+Status: M6 complete (all commands built, evaluated, and audited). See [docs/SPEC.md](docs/SPEC.md) and [docs/EVALUATION.md](docs/EVALUATION.md).
 
 ## Build
 
@@ -12,7 +12,7 @@ Status: milestone M5 (all CLI commands implemented). See [docs/SPEC.md](docs/SPE
 cargo build --release
 ```
 
-Linux needs `build-essential`; macOS needs the Xcode Command Line Tools. No OpenSSL is required.
+Linux needs `build-essential`; macOS needs the Xcode Command Line Tools. No OpenSSL is required. Mac setup, step by step: [docs/INSTALL-macOS.md](docs/INSTALL-macOS.md).
 
 ## Commands
 

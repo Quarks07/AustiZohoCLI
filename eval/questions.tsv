@@ -1,0 +1,31 @@
+# question<TAB>expected URL fragment (- = off-topic, the docs should not answer)
+How do I give Site24x7 access to my AWS account?	aws/enable-aws-account-access.html
+How do I add a DigitalOcean monitor?	admin/adding-a-monitor/digitalocean-add-monitor.html
+How can I install the Linux agent remotely over SSH?	admin/adding-a-monitor/remote-installation-using-SSH.html
+How do I create a custom role for users?	admin/user-management/custom-role.html
+What are configuration profiles?	admin/configuration-profiles.html
+How do I write a custom plugin for Windows?	admin/adding-a-monitor/plugins/windows-custom-plugins.html
+What metrics are collected for Linux servers?	server-metrics/linux-server-monitor.html
+How do I monitor the Kubernetes control plane?	kubernetes/control-plane-monitor.html
+Can Site24x7 find orphaned Kubernetes resources?	kubernetes/orphaned-resources.html
+How do I collect Kubernetes pod logs?	log-management/kubernetes-pod-logs.html
+How do I send Logstash logs to AppLogs?	log-collectors/logstash.html
+How can I run a script automatically on a server when an alert fires?	it-automation/server-script.html
+How do I set a time zone for a single user?	admin/user-management/user-level-time-zone.html
+How do I add an OAuth provider?	admin/oauth2.html
+How do I monitor VMware vCenter?	admin/adding-a-monitor/vcenter-monitor.html
+What is the Site24x7 Advisor?	admin/site24x7-advisor.html
+How do I check my license usage?	admin/license-usage-summary.html
+What is the global benchmark report?	reports/global-benchmark-report.html
+How does AI-based anomaly reporting work?	reports/anomaly-report.html
+How do I set up an SLO?	service-level-management/slo/
+What is the Full-Stack Agent?	getting-started/about-full-stack-agent.html
+How do I monitor wireless LAN controllers?	network-metrics/wireless-lan-controller.html
+Which Azure services does Site24x7 monitor?	azure/azure-services.html
+How do I start monitoring Google Cloud resources?	gcp/getting-started.html
+How do I add a Nutanix host monitor?	admin/adding-a-monitor/nutanix-host.html
+What is the capital of France?	-
+How do I bake sourdough bread?	-
+Who won the 2018 football World Cup?	-
+How do I change the oil in my car?	-
+What is the best Python web framework?	-

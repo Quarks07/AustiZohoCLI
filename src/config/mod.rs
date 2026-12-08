@@ -33,7 +33,8 @@ const DEFAULT_MIN_CHARS: usize = 250;
 const DEFAULT_OVERLAP_CHARS: usize = 200;
 const DEFAULT_RESPECT_HEADINGS: bool = true;
 const DEFAULT_TOP_K: u32 = 5;
-const DEFAULT_MIN_SCORE: f64 = 0.5;
+/// Calibrated with scripts/eval.py on the real docs: on-topic top scores >= 0.755, off-topic <= 0.654.
+const DEFAULT_MIN_SCORE: f64 = 0.70;
 
 /// CLI flags that override configuration loading.
 #[derive(Debug, Clone, Default)]

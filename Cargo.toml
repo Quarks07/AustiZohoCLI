@@ -39,3 +39,9 @@ panic = "deny"
 dbg_macro = "deny"
 todo = "deny"
 unimplemented = "deny"
+
+# Small, fast single binary for distribution (SPEC 12.7).
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

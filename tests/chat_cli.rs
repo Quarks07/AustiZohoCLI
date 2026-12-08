@@ -279,6 +279,12 @@ fn run_chat_with_stdin(
     args: &[&str],
     stdin_text: &str,
 ) -> std::process::Output {
+    // The fake embeddings score below the calibrated default (0.70), so lower it here.
+    std::fs::write(
+        dirs.config_path().join("config.toml"),
+        "[retrieval]\nmin_score = 0.5\n",
+    )
+    .expect("write config");
     let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_s247"));
     let mut child = cmd
         .env("S247_CONFIG_DIR", dirs.config_path())
