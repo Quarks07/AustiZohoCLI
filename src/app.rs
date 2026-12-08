@@ -3,6 +3,7 @@ use crate::config::{self, CliConfigOverrides};
 use crate::env::EnvSnapshot;
 use crate::error::AppError;
 use crate::output::{self, OutputMode};
+use crate::rag::AnswerMode;
 use crate::services;
 
 /// Dispatches a parsed CLI command to its service and renders output for `stdout`.
@@ -55,14 +56,14 @@ pub fn dispatch(cli: Cli, env: &EnvSnapshot) -> Result<String, AppError> {
             let cfg = config::load(&overrides, env)?;
             services::search::run(&cfg, &args, mode)
         }
-        Command::Ask(_) => Err(AppError::NotImplemented {
-            command: "ask",
-            milestone: "M4",
-        }),
-        Command::Explain(_) => Err(AppError::NotImplemented {
-            command: "explain",
-            milestone: "M5",
-        }),
+        Command::Ask(args) => {
+            let cfg = config::load(&overrides, env)?;
+            services::answer::run(&cfg, &args.question, AnswerMode::Ask, args.top_k, mode)
+        }
+        Command::Explain(args) => {
+            let cfg = config::load(&overrides, env)?;
+            services::answer::run(&cfg, &args.topic, AnswerMode::Explain, None, mode)
+        }
         Command::Chat => Err(AppError::NotImplemented {
             command: "chat",
             milestone: "M5",

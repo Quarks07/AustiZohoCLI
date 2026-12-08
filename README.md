@@ -25,8 +25,8 @@ Run `./target/release/s247`:
 - `s247 docs show <id>`: Show one stored document (M2).
 - `s247 index`: Generate embeddings for indexed documentation chunks (for example `s247 index --dry-run`).
 - `s247 search "<query>"`: Search indexed documentation semantically (for example `s247 search "alert settings" --top-k 5`).
-- `s247 ask "<question>"`: Answer a question grounded in indexed documentation (M4).
-- `s247 explain "<topic>"`: Explain a Site24x7 feature from indexed documentation (M5).
+- `s247 ask "<question>"`: Answer a question grounded in indexed documentation (for example `s247 ask "How do I configure alert settings?"`).
+- `s247 explain "<topic>"`: Explain a Site24x7 feature from indexed documentation (for example `s247 explain "server monitoring"`).
 - `s247 chat`: Start an interactive documentation chat session (M5).
 
 Global flags work before or after any subcommand: `--json`, `-v`/`--verbose`, `-q`/`--quiet`, `--config <FILE>`, `--data-dir <DIR>`, and `--ollama-url <URL>`.

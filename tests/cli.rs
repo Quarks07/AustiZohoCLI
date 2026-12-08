@@ -132,12 +132,6 @@ fn unimplemented_commands_parse_args_and_exit_3_human_and_json() {
             "M2",
         ),
         (&["docs", "show", "42"], "docs show", "M2"),
-        (
-            &["ask", "How do monitors work?", "--top-k", "4"],
-            "ask",
-            "M4",
-        ),
-        (&["explain", "server monitoring"], "explain", "M5"),
         (&["chat"], "chat", "M5"),
     ];
 
@@ -183,12 +177,12 @@ fn unimplemented_commands_parse_args_and_exit_3_human_and_json() {
 
 #[test]
 fn global_json_flag_works_after_subcommand() {
-    let out = run_s247(&["ask", "alerts", "--json"]);
+    let out = run_s247(&["chat", "--json"]);
     assert_eq!(out.status.code(), Some(3));
     assert!(out.stderr.is_empty());
     let parsed: serde_json::Value = serde_json::from_slice(&out.stdout).expect("valid JSON");
     assert_eq!(parsed["error"]["kind"], "not_implemented");
-    assert_eq!(parsed["error"]["command"], "ask");
+    assert_eq!(parsed["error"]["command"], "chat");
 }
 
 #[test]
