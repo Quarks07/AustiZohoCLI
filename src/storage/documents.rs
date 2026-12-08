@@ -861,3 +861,69 @@ pub fn status_counts(conn: &Connection) -> Result<StatusCounts, StorageError> {
 
     Ok(counts)
 }
+
+/// Returns `(status, etag, last_modified)` for `document_id`.
+pub fn document_status_and_validators(
+    conn: &Connection,
+    document_id: i64,
+) -> Result<(DocumentStatus, Option<String>, Option<String>), StorageError> {
+    let result: Option<(String, Option<String>, Option<String>)> = conn
+        .query_row(
+            "SELECT status, etag, last_modified FROM documents WHERE id = ?1",
+            params![document_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    let Some((status_raw, etag, last_modified)) = result else {
+        return Err(StorageError::NotFound {
+            what: "document",
+            id: document_id,
+        });
+    };
+    Ok((DocumentStatus::from_str(&status_raw)?, etag, last_modified))
+}
+
+/// Returns `(id, status, clean_sha256)` for an existing `canonical_url`, if present.
+pub fn find_document_status_and_hash(
+    conn: &Connection,
+    canonical_url: &str,
+) -> Result<Option<(i64, DocumentStatus, String)>, StorageError> {
+    let row: Option<(i64, String, String)> = conn
+        .query_row(
+            "SELECT id, status, clean_sha256 FROM documents WHERE canonical_url = ?1",
+            params![canonical_url],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    match row {
+        Some((id, status_raw, hash)) => {
+            Ok(Some((id, DocumentStatus::from_str(&status_raw)?, hash)))
+        }
+        None => Ok(None),
+    }
+}
+
+/// Atomically stores a crawled page, its chunks, outgoing links, and URL aliases in one transaction.
+pub fn store_crawled_page(
+    conn: &Connection,
+    run_id: i64,
+    page: &PageRecord<'_>,
+    chunks: &[ChunkRecord<'_>],
+    links: &[String],
+    aliases: &[(&str, AliasKind)],
+) -> Result<UpsertOutcome, StorageError> {
+    with_tx(conn, |tx| {
+        let outcome = upsert_page(tx, page, run_id)?;
+        let doc_id = match outcome {
+            UpsertOutcome::Inserted { id }
+            | UpsertOutcome::Updated { id }
+            | UpsertOutcome::Unchanged { id } => id,
+        };
+        replace_chunks(tx, doc_id, chunks)?;
+        replace_links(tx, doc_id, links)?;
+        for &(alias_url, kind) in aliases {
+            add_alias(tx, alias_url, doc_id, kind)?;
+        }
+        Ok(outcome)
+    })
+}

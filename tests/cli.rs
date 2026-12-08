@@ -112,27 +112,6 @@ fn usage_errors_exit_with_code_2() {
 fn unimplemented_commands_parse_args_and_exit_3_human_and_json() {
     let cases: &[(&[&str], &str, &str)] = &[
         (
-            &[
-                "update",
-                "--seed",
-                "https://www.site24x7.com/help/",
-                "--dry-run",
-                "--max-pages",
-                "10",
-                "--max-depth",
-                "2",
-                "--force",
-            ],
-            "update",
-            "M2",
-        ),
-        (
-            &["docs", "list", "--limit", "25", "--status", "ACTIVE"],
-            "docs list",
-            "M2",
-        ),
-        (&["docs", "show", "42"], "docs show", "M2"),
-        (
             &["ask", "How do monitors work?", "--top-k", "4"],
             "ask",
             "M4",

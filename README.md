@@ -20,9 +20,9 @@ Run `./target/release/s247`:
 
 - `s247 status`: Check configuration, data directory, local Ollama server, and required models.
 - `s247 config show`: Show effective configuration values and their sources.
-- `s247 update`: Crawl and refresh approved Site24x7 documentation (M2).
-- `s247 docs list`: List locally stored documentation pages (M2).
-- `s247 docs show <id>`: Show one stored document (M2).
+- `s247 update`: Crawl and refresh approved Site24x7 documentation (for example `s247 update --max-pages 50 --verbose`).
+- `s247 docs list`: List locally stored documentation pages (for example `s247 docs list --status active --limit 20`).
+- `s247 docs show <id>`: Show one stored document (for example `s247 docs show 1`).
 - `s247 index`: Generate embeddings for indexed documentation chunks (for example `s247 index --dry-run`).
 - `s247 search "<query>"`: Search indexed documentation semantically (for example `s247 search "alert settings" --top-k 5`).
 - `s247 ask "<question>"`: Answer a question grounded in indexed documentation (M4).

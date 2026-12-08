@@ -12,6 +12,7 @@ pub fn dispatch(cli: Cli, env: &EnvSnapshot) -> Result<String, AppError> {
     } else {
         OutputMode::Human
     };
+    let verbose = cli.global.verbose;
     let overrides = CliConfigOverrides {
         config_path: cli.global.config,
         data_dir: cli.global.data_dir,
@@ -44,7 +45,7 @@ pub fn dispatch(cli: Cli, env: &EnvSnapshot) -> Result<String, AppError> {
             let cfg = config::load(&overrides, env)?;
             match docs_args.command {
                 DocsCommand::List(args) => services::docs::list(&cfg, &args, mode),
-                DocsCommand::Show(args) => services::docs::show(&cfg, &args, mode),
+                DocsCommand::Show(args) => services::docs::show(&cfg, &args, mode, verbose),
             }
         }
         Command::Index(args) => {

@@ -15,4 +15,10 @@ pub enum CrawlError {
 
     #[error("robots.txt could not be fetched, so crawling is blocked (fail closed): {0}")]
     RobotsUnavailable(String),
+
+    #[error("invalid chunking configuration: {0}")]
+    Chunking(String),
+
+    #[error("invalid HTML extraction configuration: {0}")]
+    Extract(String),
 }

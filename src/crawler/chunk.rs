@@ -1009,6 +1009,9 @@ mod tests {
     }
 
     proptest! {
+        // Inputs are large (up to 40 blocks of 5000 chars), so 64 cases keep `cargo test` fast.
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
         #[test]
         fn chunking_invariants_hold_under_small_and_default_configs(
             blocks in prop::collection::vec(arb_block(), 1..=40),
