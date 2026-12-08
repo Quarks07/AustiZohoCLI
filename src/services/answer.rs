@@ -1,8 +1,10 @@
 use std::io;
 
+use rusqlite::Connection;
+
 use crate::config::ConfigReport;
 use crate::error::AppError;
-use crate::ollama;
+use crate::ollama::{self, OllamaClient};
 use crate::output::{self, OutputMode};
 use crate::rag::AnswerMode;
 use crate::rag::answer::{self as rag_answer, AnswerError, AnswerRequest, CONTEXT_BUDGET_CHARS};
@@ -13,14 +15,18 @@ use crate::storage::embeddings;
 
 const EXPLAIN_MIN_TOP_K: u32 = 8;
 
-/// Answers a question or explains a Site24x7 feature from indexed documentation (`s247 ask` / `s247 explain`).
-pub fn run(
-    report: &ConfigReport,
-    question: &str,
-    mode: AnswerMode,
-    top_k: Option<u32>,
-    output_mode: OutputMode,
-) -> Result<String, AppError> {
+/// Verified database, Ollama client, embedder, and retrieval settings for `ask`, `explain`, and `chat`.
+pub(crate) struct AnswerContext {
+    pub conn: Connection,
+    pub client: OllamaClient,
+    pub embedder: OllamaEmbedder,
+    pub chat_model: String,
+    pub configured_top_k: u32,
+    pub min_score: f64,
+}
+
+/// Verifies local database, embedding index, and chat model availability before answering.
+pub(crate) fn prepare(report: &ConfigReport) -> Result<AnswerContext, AppError> {
     let Some(conn) = runtime::open_read(report)? else {
         return Err(AppError::NotReady {
             message: runtime::NO_DATABASE_HINT.to_owned(),
@@ -48,22 +54,47 @@ pub fn run(
         });
     }
 
-    let configured_top_k = report.config.retrieval.top_k;
-    let effective_top_k = match mode {
+    let embedder = OllamaEmbedder::new(client.clone(), embedding_model.as_str());
+    Ok(AnswerContext {
+        conn,
+        client,
+        embedder,
+        chat_model: chat_model.clone(),
+        configured_top_k: report.config.retrieval.top_k,
+        min_score: report.config.retrieval.min_score,
+    })
+}
+
+pub(crate) fn effective_top_k(
+    mode: AnswerMode,
+    configured_top_k: u32,
+    top_k: Option<u32>,
+) -> usize {
+    match mode {
         AnswerMode::Ask => top_k.unwrap_or(configured_top_k),
         AnswerMode::Explain => top_k.unwrap_or(configured_top_k.max(EXPLAIN_MIN_TOP_K)),
     }
-    .clamp(1, 50) as usize;
+    .clamp(1, 50) as usize
+}
 
-    let min_score = report.config.retrieval.min_score;
-    let embedder = OllamaEmbedder::new(client.clone(), embedding_model.as_str());
+/// Answers a question or explains a Site24x7 feature from indexed documentation (`s247 ask` / `s247 explain`).
+pub fn run(
+    report: &ConfigReport,
+    question: &str,
+    mode: AnswerMode,
+    top_k: Option<u32>,
+    output_mode: OutputMode,
+) -> Result<String, AppError> {
+    let ctx = prepare(report)?;
+    let effective_top_k = effective_top_k(mode, ctx.configured_top_k, top_k);
+
     let stream = matches!(output_mode, OutputMode::Human);
     let req = AnswerRequest {
         question,
         mode,
         top_k: effective_top_k,
-        min_score,
-        chat_model,
+        min_score: ctx.min_score,
+        chat_model: &ctx.chat_model,
         budget_chars: CONTEXT_BUDGET_CHARS,
         stream,
     };
@@ -71,11 +102,11 @@ pub fn run(
     let result = match output_mode {
         OutputMode::Human => {
             let mut stdout = io::stdout().lock();
-            rag_answer::answer(&conn, &embedder, &client, &req, &mut stdout)
+            rag_answer::answer(&ctx.conn, &ctx.embedder, &ctx.client, &req, &mut stdout)
         }
         OutputMode::Json => {
             let mut sink = io::sink();
-            rag_answer::answer(&conn, &embedder, &client, &req, &mut sink)
+            rag_answer::answer(&ctx.conn, &ctx.embedder, &ctx.client, &req, &mut sink)
         }
     }
     .map_err(map_answer_error)?;
@@ -97,7 +128,7 @@ pub fn run(
     }
 }
 
-fn map_answer_error(err: AnswerError) -> AppError {
+pub(crate) fn map_answer_error(err: AnswerError) -> AppError {
     match err {
         AnswerError::Embed(e) => AppError::Embed(e),
         AnswerError::Ollama(e) => AppError::Ollama(e),

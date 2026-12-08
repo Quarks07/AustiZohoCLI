@@ -685,3 +685,112 @@ fn ollama_error_after_partial_output_returns_error() {
     let partial = String::from_utf8(out).expect("utf8");
     assert!(partial.contains("Partial line [1].\n"));
 }
+
+#[test]
+fn closest_sections_dedupes_by_url_and_section_path_in_both_abstention_paths() {
+    let chunks = vec![
+        SeedChunk {
+            url: "https://www.site24x7.com/help/glossary.html",
+            title: "Site24x7 Glossary",
+            section_path: "Site24x7 Glossary > Website",
+            content: "First chunk for Website glossary.",
+            stable_id: "gloss-1",
+            vector: vec![0.40, 0.9165, 0.0],
+        },
+        SeedChunk {
+            url: "https://www.site24x7.com/help/glossary.html",
+            title: "Site24x7 Glossary",
+            section_path: "Site24x7 Glossary > Website",
+            content: "Second chunk for the exact same Website glossary section.",
+            stable_id: "gloss-2",
+            vector: vec![0.39, 0.9208, 0.0],
+        },
+        SeedChunk {
+            url: "https://www.site24x7.com/help/glossary.html",
+            title: "Site24x7 Glossary",
+            section_path: "Site24x7 Glossary > Server",
+            content: "Different section on the same page.",
+            stable_id: "gloss-3",
+            vector: vec![0.35, 0.9367, 0.0],
+        },
+        SeedChunk {
+            url: "https://www.site24x7.com/help/alerts.html",
+            title: "Alerts",
+            section_path: "Alerts",
+            content: "Another distinct document.",
+            stable_id: "alerts-1",
+            vector: vec![0.30, 0.9539, 0.0],
+        },
+        SeedChunk {
+            url: "https://www.site24x7.com/help/extra.html",
+            title: "Extra",
+            section_path: "Extra",
+            content: "Fourth unique section should not appear.",
+            stable_id: "extra-1",
+            vector: vec![0.20, 0.9798, 0.0],
+        },
+    ];
+    let (_dir, conn) = seed_db(&chunks);
+    let embedder = FakeEmbedder::new(vec![1.0, 0.0, 0.0]);
+
+    // 1. No-hit abstention (min_score = 0.5 > 0.40).
+    let chat_unused = FakeChatBackend::with_deltas(&["unused"], None);
+    let mut out_no_hit = Vec::new();
+    let res_no_hit = answer(
+        &conn,
+        &embedder,
+        &chat_unused,
+        &ask_request("Unrelated?", true),
+        &mut out_no_hit,
+    )
+    .expect("no-hit abstain");
+    assert!(!res_no_hit.llm_called);
+    assert_eq!(res_no_hit.view.sources.len(), CLOSEST_SECTIONS);
+    assert_eq!(
+        res_no_hit
+            .view
+            .sources
+            .iter()
+            .map(|s| (s.id, s.section_path.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            (1, "Site24x7 Glossary > Website"),
+            (2, "Site24x7 Glossary > Server"),
+            (3, "Alerts"),
+        ]
+    );
+
+    // 2. Model-abstained path (min_score = 0.1 so all chunks go into prompt).
+    let chat_abstain = FakeChatBackend::with_deltas(&[ABSTAIN_SENTENCE], Some(5));
+    let mut out_model = Vec::new();
+    let req_model = AnswerRequest {
+        question: "Still unrelated?",
+        mode: AnswerMode::Ask,
+        top_k: 5,
+        min_score: 0.1,
+        chat_model: "llama3.2",
+        budget_chars: CONTEXT_BUDGET_CHARS,
+        stream: true,
+    };
+    let res_model =
+        answer(&conn, &embedder, &chat_abstain, &req_model, &mut out_model).expect("model abstain");
+    assert!(res_model.llm_called);
+    assert_eq!(
+        res_model.view.response_type,
+        ResponseType::InsufficientDocumentation
+    );
+    assert_eq!(res_model.view.sources.len(), CLOSEST_SECTIONS);
+    assert_eq!(
+        res_model
+            .view
+            .sources
+            .iter()
+            .map(|s| (s.id, s.section_path.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            (1, "Site24x7 Glossary > Website"),
+            (2, "Site24x7 Glossary > Server"),
+            (3, "Alerts"),
+        ]
+    );
+}

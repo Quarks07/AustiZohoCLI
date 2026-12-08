@@ -4,7 +4,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use s247::crawler::chunk::embedding_input;
+use s247::hashing::sha256_hex;
 use s247::ollama::{OllamaClient, OllamaEndpoint, OllamaError, Timeouts};
+use s247::storage::documents::{
+    ChunkRecord, PageRecord, UpsertOutcome, replace_chunks, upsert_page,
+};
+use s247::storage::embeddings::{EmbeddingRow, pending_chunks, upsert_embeddings};
+use s247::storage::open;
+use s247::storage::runs::{RunCounters, RunStatus, finish_run, start_run};
 
 fn client_for(url: &str) -> OllamaClient {
     let ep = OllamaEndpoint::parse(url).expect("valid endpoint");
@@ -226,27 +234,234 @@ fn status_missing_chat_model_and_tag_mismatch() {
     );
     assert_eq!(
         parsed["setup_steps"],
-        serde_json::json!(["Download the chat model: ollama pull llama3.2"])
+        serde_json::json!([
+            "Download the chat model: ollama pull llama3.2",
+            "Download the docs: s247 update",
+            "Build the search index: s247 index"
+        ])
     );
 }
 
+fn seed_status_db(data_dir: &std::path::Path, embedded_count: usize) {
+    let conn = open(data_dir.join("s247.db")).expect("open seeded db");
+    let run_id =
+        start_run(&conn, &["https://www.site24x7.com/help/".to_owned()], false).expect("start_run");
+
+    for (idx, (url, title)) in [
+        (
+            "https://www.site24x7.com/help/alerts.html",
+            "Alert settings",
+        ),
+        ("https://www.site24x7.com/help/linux.html", "Linux agent"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let UpsertOutcome::Inserted { id: doc_id } = upsert_page(
+            &conn,
+            &PageRecord {
+                canonical_url: url,
+                title,
+                description: None,
+                breadcrumbs: None,
+                clean_text: "Sample body text",
+                raw_sha256: "raw",
+                clean_sha256: url,
+                http_status: 200,
+                etag: None,
+                last_modified: None,
+            },
+            run_id,
+        )
+        .expect("insert page") else {
+            panic!("expected Inserted");
+        };
+        let hash = sha256_hex(embedding_input(title, "Sample body text").as_bytes());
+        replace_chunks(
+            &conn,
+            doc_id,
+            &[ChunkRecord {
+                index: 0,
+                heading: Some(title),
+                section_path: title,
+                content: "Sample body text",
+                char_count: 16,
+                token_estimate: 4,
+                chunk_hash: &hash,
+                stable_chunk_id: &format!("chunk-{idx}"),
+            }],
+        )
+        .expect("replace chunks");
+    }
+
+    if embedded_count > 0 {
+        let pending = pending_chunks(&conn, "nomic-embed-text", None, true).expect("pending");
+        let rows: Vec<EmbeddingRow<'_>> = pending
+            .iter()
+            .take(embedded_count)
+            .map(|p| EmbeddingRow {
+                chunk_id: p.chunk_id,
+                stable_chunk_id: &p.stable_chunk_id,
+                chunk_hash: &p.chunk_hash,
+                model_name: "nomic-embed-text",
+                model_digest: Some("sha256:fake"),
+                vector: &[1.0, 0.0, 0.0, 0.0],
+            })
+            .collect();
+        upsert_embeddings(&conn, &rows).expect("upsert embeddings");
+    }
+
+    finish_run(
+        &conn,
+        run_id,
+        RunStatus::Completed,
+        &RunCounters {
+            visited: 2,
+            new: 2,
+            ..RunCounters::default()
+        },
+        None,
+    )
+    .expect("finish_run");
+}
+
 #[test]
-fn status_ready_with_both_models_human_and_json() {
+fn status_with_both_models_covers_no_db_unindexed_partial_and_full_db() {
     let server = common::FakeOllama::start(&["nomic-embed-text:latest", "llama3.2:latest"]);
 
-    let (mut cmd, _dirs) = common::s247();
-    let human = cmd
+    // 1. No DB yet: ready is false and setup steps ask for update + index.
+    let (mut no_db_cmd, _no_db_dirs) = common::s247();
+    let no_db_human = no_db_cmd
         .env("S247_OLLAMA_URL", server.url())
         .arg("status")
         .output()
-        .expect("run status");
+        .expect("run status no db");
+    assert_eq!(no_db_human.status.code(), Some(0));
+    let no_db_stdout = String::from_utf8(no_db_human.stdout).expect("utf8");
+    assert!(no_db_stdout.contains("(not created yet)"));
+    assert!(no_db_stdout.contains("never run"));
+    assert!(no_db_stdout.contains("nothing indexed yet"));
+    assert!(no_db_stdout.contains("needs an index"));
+    assert!(no_db_stdout.contains("Download the docs: s247 update"));
+    assert!(no_db_stdout.contains("Build the search index: s247 index"));
+    assert!(no_db_stdout.contains("Ready: no."));
+
+    let (mut no_db_json_cmd, _no_db_dirs2) = common::s247();
+    let no_db_json = no_db_json_cmd
+        .env("S247_OLLAMA_URL", server.url())
+        .args(["status", "--json"])
+        .output()
+        .expect("run status json no db");
+    assert_eq!(no_db_json.status.code(), Some(0));
+    let parsed_no_db: serde_json::Value = serde_json::from_slice(&no_db_json.stdout).expect("json");
+    assert_eq!(parsed_no_db["ready"], false);
+    assert!(parsed_no_db["knowledge_base"].is_null());
+
+    // 2. Seeded DB with 0 embeddings.
+    let (mut unindexed_cmd, dirs) = common::s247();
+    seed_status_db(&dirs.data_path(), 0);
+    let unindexed_human = unindexed_cmd
+        .env("S247_OLLAMA_URL", server.url())
+        .arg("status")
+        .output()
+        .expect("run status unindexed");
+    assert_eq!(unindexed_human.status.code(), Some(0));
+    let unindexed_stdout = String::from_utf8(unindexed_human.stdout).expect("utf8");
+    assert!(unindexed_stdout.contains("2 active documents, 2 chunks"));
+    assert!(unindexed_stdout.contains("last run #1 COMPLETED at "));
+    assert!(unindexed_stdout.contains(", 2 pages"));
+    assert!(unindexed_stdout.contains("nothing indexed yet"));
+    assert!(unindexed_stdout.contains("needs an index"));
+    assert!(!unindexed_stdout.contains("Download the docs: s247 update"));
+    assert!(unindexed_stdout.contains("Build the search index: s247 index"));
+    assert!(unindexed_stdout.contains("Ready: no."));
+
+    // 3. Partly indexed DB (1/2 chunks): ready is true, search is AVAILABLE, setup step remains.
+    let mut partial_dirs_conn = open(dirs.data_path().join("s247.db")).expect("open");
+    let pending = pending_chunks(&partial_dirs_conn, "nomic-embed-text", None, true).expect("pend");
+    upsert_embeddings(
+        &partial_dirs_conn,
+        &[EmbeddingRow {
+            chunk_id: pending[0].chunk_id,
+            stable_chunk_id: &pending[0].stable_chunk_id,
+            chunk_hash: &pending[0].chunk_hash,
+            model_name: "nomic-embed-text",
+            model_digest: Some("sha256:fake"),
+            vector: &[1.0, 0.0, 0.0, 0.0],
+        }],
+    )
+    .expect("upsert 1");
+    drop(partial_dirs_conn);
+
+    let mut partial_cmd = std::process::Command::new(env!("CARGO_BIN_EXE_s247"));
+    let partial_out = partial_cmd
+        .env("S247_CONFIG_DIR", dirs.config_path())
+        .env("S247_DATA_DIR", dirs.data_path())
+        .env("S247_OLLAMA_URL", server.url())
+        .args(["status", "--json"])
+        .output()
+        .expect("run status partial json");
+    assert_eq!(partial_out.status.code(), Some(0));
+    let parsed_partial: serde_json::Value =
+        serde_json::from_slice(&partial_out.stdout).expect("json");
+    assert_eq!(parsed_partial["ready"], true);
+    assert_eq!(parsed_partial["knowledge_base"]["documents"]["active"], 2);
+    assert_eq!(parsed_partial["knowledge_base"]["chunks"], 2);
+    assert_eq!(parsed_partial["knowledge_base"]["embedded_current"], 1);
+    assert_eq!(
+        parsed_partial["setup_steps"],
+        serde_json::json!(["Build the search index: s247 index"])
+    );
+    let partial_comps = parsed_partial["components"].as_array().expect("comps");
+    assert_eq!(
+        partial_comps
+            .iter()
+            .find(|c| c["id"] == "search")
+            .expect("search")["state"],
+        "AVAILABLE"
+    );
+    assert_eq!(
+        partial_comps
+            .iter()
+            .find(|c| c["id"] == "answers")
+            .expect("answers")["state"],
+        "OPERATIONAL"
+    );
+
+    // 4. Fully indexed DB (2/2 chunks): ready is true, setup_steps empty, search OPERATIONAL.
+    partial_dirs_conn = open(dirs.data_path().join("s247.db")).expect("open");
+    upsert_embeddings(
+        &partial_dirs_conn,
+        &[EmbeddingRow {
+            chunk_id: pending[1].chunk_id,
+            stable_chunk_id: &pending[1].stable_chunk_id,
+            chunk_hash: &pending[1].chunk_hash,
+            model_name: "nomic-embed-text",
+            model_digest: Some("sha256:fake"),
+            vector: &[0.0, 1.0, 0.0, 0.0],
+        }],
+    )
+    .expect("upsert 2");
+    drop(partial_dirs_conn);
+
+    let mut full_human_cmd = std::process::Command::new(env!("CARGO_BIN_EXE_s247"));
+    let human = full_human_cmd
+        .env("S247_CONFIG_DIR", dirs.config_path())
+        .env("S247_DATA_DIR", dirs.data_path())
+        .env("S247_OLLAMA_URL", server.url())
+        .arg("status")
+        .output()
+        .expect("run status full");
     assert_eq!(human.status.code(), Some(0));
     let stdout = String::from_utf8(human.stdout).expect("utf8");
     assert!(!stdout.contains("Setup needed:"));
+    assert!(stdout.contains("2/2 chunks embedded with nomic-embed-text"));
     assert!(stdout.contains("Ready: yes. Local AI is available."));
 
-    let (mut json_cmd, _dirs2) = common::s247();
+    let mut json_cmd = std::process::Command::new(env!("CARGO_BIN_EXE_s247"));
     let json_out = json_cmd
+        .env("S247_CONFIG_DIR", dirs.config_path())
+        .env("S247_DATA_DIR", dirs.data_path())
         .env("S247_OLLAMA_URL", server.url())
         .args(["status", "--json", "-vvv"])
         .output()
@@ -256,6 +471,20 @@ fn status_ready_with_both_models_human_and_json() {
     assert_eq!(parsed["ready"], true);
     assert_eq!(parsed["data_dir"]["state"], "AVAILABLE");
     assert_eq!(parsed["setup_steps"], serde_json::json!([]));
+    assert_eq!(parsed["knowledge_base"]["documents"]["active"], 2);
+    assert_eq!(parsed["knowledge_base"]["documents"]["missing"], 0);
+    assert_eq!(parsed["knowledge_base"]["documents"]["disallowed"], 0);
+    assert_eq!(parsed["knowledge_base"]["chunks"], 2);
+    assert_eq!(parsed["knowledge_base"]["embedded_current"], 2);
+    assert_eq!(
+        parsed["knowledge_base"]["embedding_model"],
+        "nomic-embed-text"
+    );
+    assert_eq!(parsed["knowledge_base"]["last_run"]["id"], 1);
+    assert_eq!(parsed["knowledge_base"]["last_run"]["status"], "COMPLETED");
+    assert_eq!(parsed["knowledge_base"]["last_run"]["visited"], 2);
+    assert!(parsed["knowledge_base"]["last_run"]["started_at"].is_string());
+    assert!(parsed["knowledge_base"]["last_run"]["finished_at"].is_string());
     let stderr = String::from_utf8(json_out.stderr).expect("utf8");
     assert!(
         !stderr.is_empty(),
@@ -294,13 +523,15 @@ fn status_reports_invalid_ollama_server_advice() {
     let parsed: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json");
     assert_eq!(parsed["ready"], false);
     let steps = parsed["setup_steps"].as_array().expect("steps");
-    assert_eq!(steps.len(), 1);
+    assert_eq!(steps.len(), 3);
     assert!(
         steps[0]
             .as_str()
             .expect("str")
             .contains("not a working Ollama server")
     );
+    assert_eq!(steps[1], "Download the docs: s247 update");
+    assert_eq!(steps[2], "Build the search index: s247 index");
 }
 
 #[test]

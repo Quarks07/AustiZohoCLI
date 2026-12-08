@@ -4,7 +4,7 @@
 
 `s247` is a local-first command-line tool that answers questions about the Site24x7 help documentation. It crawls the docs, stores them in SQLite, and uses a local Ollama server for embeddings and answers. Nothing leaves your machine to an external AI service.
 
-Status: milestone M1 (CLI foundation). See [docs/SPEC.md](docs/SPEC.md).
+Status: milestone M5 (all CLI commands implemented). See [docs/SPEC.md](docs/SPEC.md).
 
 ## Build
 
@@ -18,7 +18,7 @@ Linux needs `build-essential`; macOS needs the Xcode Command Line Tools. No Open
 
 Run `./target/release/s247`:
 
-- `s247 status`: Check configuration, data directory, local Ollama server, and required models.
+- `s247 status`: Check configuration, data directory, knowledge base, search index, local Ollama server, and required models (for example `s247 status --json`).
 - `s247 config show`: Show effective configuration values and their sources.
 - `s247 update`: Crawl and refresh approved Site24x7 documentation (for example `s247 update --max-pages 50 --verbose`).
 - `s247 docs list`: List locally stored documentation pages (for example `s247 docs list --status active --limit 20`).
@@ -27,7 +27,18 @@ Run `./target/release/s247`:
 - `s247 search "<query>"`: Search indexed documentation semantically (for example `s247 search "alert settings" --top-k 5`).
 - `s247 ask "<question>"`: Answer a question grounded in indexed documentation (for example `s247 ask "How do I configure alert settings?"`).
 - `s247 explain "<topic>"`: Explain a Site24x7 feature from indexed documentation (for example `s247 explain "server monitoring"`).
-- `s247 chat`: Start an interactive documentation chat session (M5).
+- `s247 chat`: Start a stateless interactive documentation chat session (for example `s247 chat`).
+
+## Typical first run
+
+```bash
+ollama pull nomic-embed-text
+ollama pull llama3.2
+s247 status
+s247 update
+s247 index
+s247 ask "How do I add a website monitor?"
+```
 
 Global flags work before or after any subcommand: `--json`, `-v`/`--verbose`, `-q`/`--quiet`, `--config <FILE>`, `--data-dir <DIR>`, and `--ollama-url <URL>`.
 
