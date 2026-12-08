@@ -1,12 +1,15 @@
 pub mod app;
 pub mod cli;
 pub mod config;
+pub mod crawler;
 pub mod env;
 pub mod error;
+pub mod hashing;
 pub mod logging;
 pub mod ollama;
 pub mod output;
 pub mod services;
+pub mod storage;
 
 use std::ffi::OsString;
 

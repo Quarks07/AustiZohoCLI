@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Server Monitor Setup | Site24x7 Online Help</title>
+  <meta name="description" content="Configure server monitoring thresholds and alerts in Site24x7.">
+  <link rel="canonical" href="https://www.site24x7.com/help/admin/server-monitor-setup.html">
+</head>
+<body>
+  <header>
+    <nav>
+      <a href="/help/">Help Home</a>
+      <a href="/pricing.html">Pricing</a>
+    </nav>
+  </header>
+
+  <main>
+    <section class="toc">
+      <h2>Table of Contents</h2>
+      <ul>
+        <li><a href="#prerequisites">Prerequisites</a></li>
+        <li><a href="#configuration">Configuration Steps</a></li>
+      </ul>
+    </section>
+
+    <section class="content-wrapper">
+      <div class="content">
+        <section class="article">
+          <nav class="breadcrumbs">
+            <a href="/help/">Home</a> &gt;
+            <a href="/help/admin/">Admin</a> &gt;
+            <a href="/help/admin/server-monitor-setup.html">Server Monitor Setup</a>
+          </nav>
+
+          <h1>Server Monitor Setup</h1>
+
+          <h3 id="prerequisites">Prerequisites</h3>
+          <p>Before installing the agent,&nbsp;verify your account uses <code>s247-agent</code> and check the <a href="/help/admin/requirements.html">system requirements</a>. Make sure outbound HTTPS traffic on port 443 is permitted from the monitored host to the collection endpoints so metrics and threshold notifications arrive reliably without intermittent packet drops.</p>
+
+          <h3 id="configuration">Configuration Steps</h3>
+          <p>Follow these steps to configure the monitor:</p>
+
+          <ol>
+            <li>Sign in to the console.</li>
+            <li>Open Server Monitor settings.</li>
+            <li>Save the threshold profile.</li>
+          </ol>
+
+          <ul>
+            <li>Agent options
+              <ul>
+                <li>Linux daemon
+                  <ul>
+                    <li>Systemd unit</li>
+                  </ul>
+                </li>
+                <li>Windows service</li>
+              </ul>
+            </li>
+            <li>Alert rules</li>
+          </ul>
+
+          <table>
+            <thead>
+              <tr>
+                <th>Metric</th>
+                <th>Default Threshold</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>CPU Usage</td>
+                <td>85% | Warning</td>
+              </tr>
+              <tr>
+                <td>Memory Usage</td>
+                <td>90%</td>
+              </tr>
+            </tbody>
+          </table>
+
+          <pre class="code-content">
+{<br>  "host": "app-01",<br>    "interval_sec": 60<br>}
+          </pre>
+
+          <div class="note amber">Threshold changes apply at the next polling cycle.</div>
+
+          <iframe src="https://example.invalid/embed" title="Demo"></iframe>
+
+          <h3 id="thresholds">Threshold Tuning</h3>
+          <p>Review historical CPU, memory, and disk utilization baselines over a full seven-day window before tightening alert thresholds on production hosts. Setting overly aggressive warning values causes alert fatigue during routine nightly backups and batch processing jobs.</p>
+
+          <h3 id="related-articles">Related Articles</h3>
+          <ul>
+            <li><a href="/help/admin/alerts.html">Alert Configuration</a></li>
+          </ul>
+        </section>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
