@@ -686,6 +686,90 @@ pub struct RunFullRcaParams {
     pub refresh: Option<bool>,
 }
 
+/// Parameters for `inspect_problems`.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct InspectProblemsParams {
+    /// Time period (default 30d).
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub period: Option<String>,
+
+    /// Optional problem ID to fetch details and causal paths.
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub problem_id: Option<String>,
+
+    /// Optional monitor ID or name for native Site24x7 outage RCA.
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub monitor_id: Option<String>,
+
+    /// Optional outage start timestamp for native monitor RCA.
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub downtime: Option<String>,
+}
+
+/// Parameters for `get_anomaly_insights`.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct GetAnomalyInsightsParams {
+    /// Time period (default 7d).
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub period: Option<String>,
+}
+
+/// Parameters for `get_security_posture`.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct GetSecurityPostureParams {
+    /// SSL/FQDN expiry warning threshold in days (default 30).
+    #[serde(default, deserialize_with = "deserialize_opt_u32")]
+    pub days_to_expiry: Option<u32>,
+}
+
+/// Parameters for `get_performance_rankings`.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct GetPerformanceRankingsParams {
+    /// Monitor ID or name (returns trend + busy-hours when set; Top-N + Bottom-N when omitted).
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub monitor_id: Option<String>,
+
+    /// Monitor type for Top-N / Bottom-N mode (default URL).
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub monitor_type: Option<String>,
+
+    /// Time period (default 24h for rankings, 7d for busy-hours).
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub period: Option<String>,
+
+    /// Max rows in Top-N / Bottom-N mode (default 10).
+    #[serde(default, deserialize_with = "deserialize_opt_usize")]
+    pub limit: Option<usize>,
+
+    /// Busy-hours segment type (1=Hour of Day default, 2=Day of Week, 3=Day of Month; 0 invalid).
+    #[serde(default, deserialize_with = "deserialize_opt_u32")]
+    pub segment_type: Option<u32>,
+}
+
+/// Parameters for `get_sla_executive_report`.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct GetSlaExecutiveReportParams {
+    /// Optional monitor group ID or name (auto-selects first group if omitted).
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub group_id: Option<String>,
+
+    /// Time period (default 7d).
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub period: Option<String>,
+}
+
+/// Parameters for `get_org_context`.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct GetOrgContextParams {
+    /// Date YYYY-MM-DD for IT automation execution logs (default today).
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub date: Option<String>,
+
+    /// Optional monitor ID or name to include monitor notes and filter logs.
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub monitor_id: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

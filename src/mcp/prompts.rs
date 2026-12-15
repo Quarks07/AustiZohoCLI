@@ -237,6 +237,72 @@ pub struct FullRcaPromptArgs {
     pub activity_hours: Option<u32>,
 }
 
+#[derive(Debug, Default, Clone, Deserialize, JsonSchema)]
+pub struct ProblemsPromptArgs {
+    /// Period (default 30d).
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub period: Option<String>,
+
+    /// Optional problem ID for detailed causal paths.
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub problem_id: Option<String>,
+
+    /// Optional monitor ID or name for native Site24x7 outage RCA.
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub monitor_id: Option<String>,
+}
+
+#[derive(Debug, Default, Clone, Deserialize, JsonSchema)]
+pub struct AnomaliesPromptArgs {
+    /// Period (default 7d).
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub period: Option<String>,
+}
+
+#[derive(Debug, Default, Clone, Deserialize, JsonSchema)]
+pub struct SecurityPromptArgs {
+    /// Expiry alert threshold in days (default 30).
+    #[serde(default, deserialize_with = "deserialize_opt_u32")]
+    pub days_to_expiry: Option<u32>,
+}
+
+#[derive(Debug, Default, Clone, Deserialize, JsonSchema)]
+pub struct RankingsPromptArgs {
+    /// Optional monitor ID or name for trend + busy-hours analysis.
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub monitor_id: Option<String>,
+
+    /// Monitor type for Top-N / Bottom-N fleet ranking (default URL).
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub monitor_type: Option<String>,
+
+    /// Period (default 24h for rankings, 7d for busy-hours).
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub period: Option<String>,
+}
+
+#[derive(Debug, Default, Clone, Deserialize, JsonSchema)]
+pub struct SlaExecPromptArgs {
+    /// Optional monitor group ID or name.
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub group_id: Option<String>,
+
+    /// Period (default 7d).
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub period: Option<String>,
+}
+
+#[derive(Debug, Default, Clone, Deserialize, JsonSchema)]
+pub struct OrgPromptArgs {
+    /// Optional YYYY-MM-DD date for IT automation logs.
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub date: Option<String>,
+
+    /// Optional monitor ID or name to include monitor notes.
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub monitor_id: Option<String>,
+}
+
 #[prompt_router(vis = "pub(super)")]
 impl Site24x7McpServer {
     // -----------------------------------------------------------------------
@@ -822,15 +888,154 @@ impl Site24x7McpServer {
     }
 
     // -----------------------------------------------------------------------
+    // Phase 1 Intelligence, Security, Rankings, Executive SLA & Org (6)
+    // -----------------------------------------------------------------------
+
+    #[prompt(
+        name = "problems",
+        description = "Inspect Zia AIOps Problems, causal paths, and optional native monitor outage RCA"
+    )]
+    pub async fn prompt_problems(
+        &self,
+        Parameters(args): Parameters<ProblemsPromptArgs>,
+    ) -> Result<GetPromptResult, ErrorData> {
+        let period = args.period.as_deref().unwrap_or("30d");
+        let mut extra = Vec::new();
+        if let Some(pid) = args.problem_id {
+            extra.push(format!("`problem_id=\"{pid}\"`"));
+        }
+        if let Some(mid) = args.monitor_id {
+            extra.push(format!("`monitor_id=\"{mid}\"`"));
+        }
+        let extra_str = if extra.is_empty() {
+            String::new()
+        } else {
+            format!(", {}", extra.join(", "))
+        };
+        let text = format!(
+            "Call `inspect_problems` with `period=\"{period}\"`{extra_str} in 1 single tool call.\n\
+             Summarize total problems, status/RCA status, causal paths (if inspected), and any native `/monitors/rca` diagnostics."
+        );
+        Ok(prompt_result("Site24x7 AIOps Problems & Native RCA", text))
+    }
+
+    #[prompt(
+        name = "anomalies",
+        description = "Inspect Site24x7 anomaly counts, anomaly report items, and detection thresholds"
+    )]
+    pub async fn prompt_anomalies(
+        &self,
+        Parameters(args): Parameters<AnomaliesPromptArgs>,
+    ) -> Result<GetPromptResult, ErrorData> {
+        let period = args.period.as_deref().unwrap_or("7d");
+        let text = format!(
+            "Call `get_anomaly_insights` with `period=\"{period}\"` in 1 single tool call.\n\
+             Present likely/confirmed/info counts, detected anomalies, and active scoring/alerting settings."
+        );
+        Ok(prompt_result("Site24x7 Anomaly Insights", text))
+    }
+
+    #[prompt(
+        name = "security",
+        description = "Audit SSL grades, FQDN cert/domain expiry, website defacement, RBL blocklists, and brand reputation"
+    )]
+    pub async fn prompt_security(
+        &self,
+        Parameters(args): Parameters<SecurityPromptArgs>,
+    ) -> Result<GetPromptResult, ErrorData> {
+        let threshold = args.days_to_expiry.unwrap_or(30);
+        let text = format!(
+            "Call `get_security_posture` with `days_to_expiry={threshold}` in 1 single tool call.\n\
+             Summarize `overall_risk_level`, expiring/weak SSL certs, defaced links, RBL blocklist hits, and brand reputation threats."
+        );
+        Ok(prompt_result("Site24x7 Security Posture", text))
+    }
+
+    #[prompt(
+        name = "rankings",
+        description = "Show Top-N & Bottom-N fleet rankings or single-monitor monthly trend + busy-hours"
+    )]
+    pub async fn prompt_rankings(
+        &self,
+        Parameters(args): Parameters<RankingsPromptArgs>,
+    ) -> Result<GetPromptResult, ErrorData> {
+        let text = if let Some(mid) = args.monitor_id {
+            let period = args.period.as_deref().unwrap_or("7d");
+            format!(
+                "Call `get_performance_rankings` with `monitor_id=\"{mid}\"`, `period=\"{period}\"` in 1 tool call.\n\
+                 Present monthly trend points and busy-hours peak latency buckets."
+            )
+        } else {
+            let mt = args.monitor_type.as_deref().unwrap_or("URL");
+            let period = args.period.as_deref().unwrap_or("24h");
+            format!(
+                "Call `get_performance_rankings` with `monitor_type=\"{mt}\"`, `period=\"{period}\"`, `limit=10` in 1 tool call.\n\
+                 Present side-by-side Top-N fastest/slowest rankings."
+            )
+        };
+        Ok(prompt_result(
+            "Site24x7 Performance Rankings & Busy Hours",
+            text,
+        ))
+    }
+
+    #[prompt(
+        name = "sla-exec",
+        description = "Show SLA policies and group SLA executive summary"
+    )]
+    pub async fn prompt_sla_exec(
+        &self,
+        Parameters(args): Parameters<SlaExecPromptArgs>,
+    ) -> Result<GetPromptResult, ErrorData> {
+        let period = args.period.as_deref().unwrap_or("7d");
+        let grp = args
+            .group_id
+            .map(|g| format!(", `group_id=\"{g}\"`"))
+            .unwrap_or_default();
+        let text = format!(
+            "Call `get_sla_executive_report` with `period=\"{period}\"`{grp} in 1 tool call.\n\
+             Present configured SLA settings and monitor-level SLA executive summary rows."
+        );
+        Ok(prompt_result("Site24x7 SLA Executive Report", text))
+    }
+
+    #[prompt(
+        name = "org",
+        description = "Show organization tags, rules, users, status pages, dashboard views, and IT automation logs"
+    )]
+    pub async fn prompt_org(
+        &self,
+        Parameters(args): Parameters<OrgPromptArgs>,
+    ) -> Result<GetPromptResult, ErrorData> {
+        let mut tool_args = Vec::new();
+        if let Some(d) = args.date {
+            tool_args.push(format!("`date=\"{d}\"`"));
+        }
+        if let Some(m) = args.monitor_id {
+            tool_args.push(format!("`monitor_id=\"{m}\"`"));
+        }
+        let arg_str = if tool_args.is_empty() {
+            "no filters (default today's automation logs)".to_string()
+        } else {
+            tool_args.join(", ")
+        };
+        let text = format!(
+            "Call `get_org_context` with {arg_str} in 1 tool call.\n\
+             Present counts and details for tags, rules, users, status pages, dashboard views, automation logs, and monitor notes."
+        );
+        Ok(prompt_result("Site24x7 Organization Context", text))
+    }
+
+    // -----------------------------------------------------------------------
     // Help (1)
     // -----------------------------------------------------------------------
 
     #[prompt(
         name = "help",
-        description = "Print the complete 26-command Site24x7 slash command cheat sheet"
+        description = "Print the complete 32-command Site24x7 slash command cheat sheet"
     )]
     pub async fn prompt_help(&self) -> Result<GetPromptResult, ErrorData> {
-        let text = "Output the following 26-command Site24x7 zero-UI cheat sheet verbatim (optionally also call `list_monitor_groups` if the user wants live group IDs):\n\n\
+        let text = "Output the following 32-command Site24x7 zero-UI cheat sheet verbatim (optionally also call `list_monitor_groups` if the user wants live group IDs):\n\n\
             ### Dashboards\n\
             - `/s247-overview [group]` — Executive KPI summary + failing & slowest monitors\n\
             - `/s247-triage` — One-command NOC triage (overview + unhealthy monitors + latest 5 events)\n\
@@ -850,10 +1055,16 @@ impl Site24x7McpServer {
             ### Reports\n\
             - `/s247-availability [group|monitor] <target-id> [period]` — Availability summary (auto-detects groups/monitors)\n\
             - `/s247-sla <group-id> [period]` — SLA compliance audit flagging monitors < 99.9%\n\
+            - `/s247-sla-exec [group-id] [period]` — Executive SLA policies & group SLA summary\n\
             - `/s247-performance [group|monitor] <target-id> [period] [attr]` — Performance report (auto-detects groups/monitors)\n\
+            - `/s247-rankings [monitor-id|monitor-type] [period]` — Top-N/Bottom-N fleet rankings or monitor trend + busy-hours\n\
             - `/s247-summary <monitor-id> [period]` — Combined availability + latency summary\n\
             - `/s247-logs <monitor-id> [YYYY-MM-DD] [limit]` — Per-location poll check logs\n\n\
-            ### RCA & Automation\n\
+            ### AIOps RCA, Security & Org\n\
+            - `/s247-problems [period] [problem-id] [monitor-id]` — Zia AIOps Problems, causal paths & native `/monitors/rca`\n\
+            - `/s247-anomalies [period]` — Anomaly counts, detected anomalies & settings\n\
+            - `/s247-security [days]` — SSL/FQDN expiry & grades, defacement, RBL & brand reputation posture\n\
+            - `/s247-org [YYYY-MM-DD] [monitor-id]` — Tags, rules, users, status pages, dashboard views & automation logs\n\
             - `/s247-rca <monitor-id> [days] [hours]` — Full 6-part AIOps Root Cause Analysis orchestrator in 1 call\n\
             - `/s247-deps <monitor-id> [auto|cloud|k8s|server|apm|network]` — Dependency discovery & live blast radius\n\
             - `/s247-outage-patterns <monitor-id> [days] [dep1,dep2]` — 30-90d outage pattern & cascading failure analyzer\n\

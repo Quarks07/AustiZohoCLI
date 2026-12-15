@@ -317,7 +317,7 @@ def validate_pillar_1_and_2(
     rca_monitor_id: str,
     group_id: str,
 ) -> Dict[str, Any]:
-    """Run Pillar 1 (protocol/schemas/annotations/prompts/errors) & Pillar 2 (all 21 tools)."""
+    """Run Pillar 1 (protocol/schemas/annotations/prompts/errors) & Pillar 2 (all 27 tools)."""
     captured_mcp_data: Dict[str, Any] = {}
 
     # 1. Initialize handshake
@@ -373,21 +373,21 @@ def validate_pillar_1_and_2(
             if ann.get("readOnlyHint") is not True or ann.get("destructiveHint") is not False:
                 ann_errors.append(f"{tname}: expected readOnlyHint=true & destructiveHint=false, got {ann}")
 
-    tools_ok = len(tools) == 21 and len(set(names)) == 21 and not schema_errors
+    tools_ok = len(tools) == 27 and len(set(names)) == 27 and not schema_errors
     suite.record(
         "Pillar 1: Protocol & Schema",
-        "tools/list schema completeness (21 tools)",
+        "tools/list schema completeness (27 tools)",
         tools_ok,
         f"count={len(tools)} unique={len(set(names))} errors={schema_errors or 'none'}",
     )
     suite.record(
         "Pillar 1: Protocol & Schema",
-        "Strict MCP annotations audit (20 RO + 1 destructive)",
-        len(tools) == 21 and not ann_errors,
-        f"errors={ann_errors or 'all 20 read/preview + 1 mutating annotations compliant'}",
+        "Strict MCP annotations audit (26 RO + 1 destructive)",
+        len(tools) == 27 and not ann_errors,
+        f"errors={ann_errors or 'all 26 read/preview + 1 mutating annotations compliant'}",
     )
 
-    # 3. prompts/list + prompts/get for ALL 26 prompts
+    # 3. prompts/list + prompts/get for ALL 32 prompts
     plist = mcp.rpc("prompts/list", {})
     prompts = plist.get("result", {}).get("prompts", [])
     prompt_errs: List[str] = []
@@ -452,8 +452,8 @@ def validate_pillar_1_and_2(
     suite.prompt_count_total = len(prompts)
     suite.record(
         "Pillar 1: Protocol & Schema",
-        "All 26 prompts/list + prompts/get validation",
-        len(prompts) == 26 and ok_prompts == 26 and not prompt_errs,
+        "All 32 prompts/list + prompts/get validation",
+        len(prompts) == 32 and ok_prompts == 32 and not prompt_errs,
         f"ok={ok_prompts}/{len(prompts)} errors={prompt_errs[:3] or 'none'}",
     )
 
@@ -464,17 +464,17 @@ def validate_pillar_1_and_2(
     err_ok = (
         "error" in unk_resp
         and ("error" in bad_arg_resp or bad_arg_resp.get("result", {}).get("isError") is True)
-        and len(ping_after.get("result", {}).get("tools", [])) == 21
+        and len(ping_after.get("result", {}).get("tools", [])) == 27
     )
     suite.record(
         "Pillar 1: Protocol & Schema",
         "Unknown tool + invalid arg type protocol recovery",
         err_ok,
-        "clean JSON-RPC errors returned; persistent session remained healthy (21 tools)",
+        "clean JSON-RPC errors returned; persistent session remained healthy (27 tools)",
     )
 
     # ------------------------------------------------------------------
-    # Pillar 2: All 21/21 Live MCP Tools Execution Matrix
+    # Pillar 2: All 27/27 Live MCP Tools Execution Matrix
     # ------------------------------------------------------------------
     ro_calls: List[Tuple[str, Dict[str, Any]]] = [
         ("list_monitors", {"limit": 200, "page": 1}),
@@ -506,6 +506,12 @@ def validate_pillar_1_and_2(
             },
         ),
         ("run_full_rca", {"monitor_id": rca_monitor_id, "days": 30, "activity_hours": 24}),
+        ("inspect_problems", {"period": "30d", "monitor_id": monitor_id}),
+        ("get_anomaly_insights", {"period": "7d"}),
+        ("get_security_posture", {"days_to_expiry": 30}),
+        ("get_performance_rankings", {"monitor_type": "URL", "period": "24h", "limit": 5}),
+        ("get_sla_executive_report", {"group_id": group_id, "period": "7d"}),
+        ("get_org_context", {"monitor_id": monitor_id}),
     ]
 
     for tname, targs in ro_calls:
@@ -525,7 +531,7 @@ def validate_pillar_1_and_2(
             "bytes": len(raw_txt.encode("utf-8")),
         })
         suite.record(
-            "Pillar 2: Live MCP Tools (21/21)",
+            "Pillar 2: Live MCP Tools (27/27)",
             f"Tool `{tname}`",
             ok and extra_ok,
             note if (ok and extra_ok) else raw_txt[:160],
@@ -581,7 +587,7 @@ def validate_pillar_1_and_2(
     guard_all_ok = g1_pass and g2_pass and no_mut
     suite.tool_results.append({"tool": "apply_it_automation (safety guardrail)", "ok": guard_all_ok, "bytes": len(g1_raw.encode("utf-8"))})
     suite.record(
-        "Pillar 2: Live MCP Tools (21/21)",
+        "Pillar 2: Live MCP Tools (27/27)",
         "Tool `apply_it_automation` 3-step safety guardrail (0 writes)",
         guard_all_ok,
         f"default_executed={g1.get('executed') if isinstance(g1, dict) else g1_raw} adv_executed={g2.get('executed') if isinstance(g2, dict) else g2_raw} unchanged_automations={no_mut}",
@@ -811,6 +817,11 @@ def validate_pillar_4_cli_contract(
         (["events", "list", "--limit", "10", "--format", "json"], "events list json"),
         (["reports", "availability", "--group", group_id, "--period", "7d", "--format", "json"], "reports availability json"),
         (["rca", "full", "--monitor", rca_monitor_id, "--days", "30", "--hours", "24", "--format", "json"], "rca full json"),
+        (["problems", "list", "--period", "30d", "--format", "json"], "problems list json"),
+        (["anomalies", "count", "--period", "7d", "--format", "json"], "anomalies count json"),
+        (["security", "posture", "--format", "json"], "security posture json"),
+        (["org", "context", "--monitor", monitor_id, "--format", "json"], "org context json"),
+        (["reports", "fleet-counts", "--format", "json"], "reports fleet-counts json"),
     ]
     json_errs = []
     for cmd_args, lbl in json_cmds:
@@ -827,9 +838,9 @@ def validate_pillar_4_cli_contract(
             json_errs.append(f"{lbl}: invalid JSON ({e})")
     suite.record(
         "Pillar 4: CLI Contract & Edge Cases",
-        "JSON stdout cleanliness (zero ANSI/logs across 6 live commands)",
+        "JSON stdout cleanliness (zero ANSI/logs across 11 live commands)",
         not json_errs,
-        f"errors={json_errs or '6/6 strict valid JSON'}",
+        f"errors={json_errs or '11/11 strict valid JSON'}",
     )
 
     # 2. CSV structural integrity
@@ -891,6 +902,7 @@ def validate_pillar_4_cli_contract(
         (["monitors", "get", "nonexistent-id-999999"], "invalid monitor ID"),
         (["reports", "availability", "--group", "nonexistent-grp-999999"], "invalid group ID"),
         (["reports", "availability", "--monitor", monitor_id, "--period", "999y"], "invalid period 999y"),
+        (["reports", "busy-hours", "--mock", "--monitor", "mon-103", "--segment-type", "0"], "--segment-type 0"),
         (["rca", "outages", "--mock", "--monitor", "mon-103", "--days", "0"], "--days 0"),
         (["monitors", "list", "--mock", "--limit", "0"], "--limit 0"),
         (["monitors", "list", "--mock", "--columns", "nonexistent_col_xyz"], "unknown --columns"),
@@ -906,18 +918,22 @@ def validate_pillar_4_cli_contract(
             adv_errs.append(f"{lbl}: Rust panic detected")
     suite.record(
         "Pillar 4: CLI Contract & Edge Cases",
-        "Adversarial edge-case inputs (7 cases, non-zero exit, 0 panics)",
+        "Adversarial edge-case inputs (8 cases, non-zero exit, 0 panics)",
         not adv_errs,
-        f"errors={adv_errs or '7/7 clean non-zero exits with 0 panics'}",
+        f"errors={adv_errs or '8/8 clean non-zero exits with 0 panics'}",
     )
 
-    # 5. Offline --mock suite across all 5 domains
+    # 5. Offline --mock suite across all 9 CLI domains
     mock_cmds = [
         (["dashboard", "overview", "--mock", "--format", "json"], "dashboard --mock"),
         (["monitors", "list", "--mock", "--format", "json"], "monitors --mock"),
         (["events", "list", "--mock", "--format", "json"], "events --mock"),
         (["reports", "summary", "--mock", "--monitor", "mon-101", "--format", "json"], "reports --mock"),
         (["rca", "full", "--mock", "--monitor", "mon-103", "--format", "json"], "rca full --mock"),
+        (["problems", "list", "--mock", "--format", "json"], "problems --mock"),
+        (["anomalies", "count", "--mock", "--format", "json"], "anomalies --mock"),
+        (["security", "posture", "--mock", "--format", "json"], "security --mock"),
+        (["org", "context", "--mock", "--format", "json"], "org --mock"),
     ]
     mock_errs = []
     for cargs, lbl in mock_cmds:
@@ -931,9 +947,9 @@ def validate_pillar_4_cli_contract(
                 mock_errs.append(f"{lbl}: invalid JSON ({e})")
     suite.record(
         "Pillar 4: CLI Contract & Edge Cases",
-        "Offline --mock mode suite across 5 domains",
+        "Offline --mock mode suite across 9 domains",
         not mock_errs,
-        f"errors={mock_errs or '5/5 mock JSON passes'}",
+        f"errors={mock_errs or '9/9 mock JSON passes'}",
     )
 
 
@@ -979,7 +995,7 @@ def render_validation_report(
     total = results["summary"]["total"]
     failed = results["summary"]["failed"]
     tools_ok = results.get("mcp_tools_passed", results.get("mcp_tools_verified", 0))
-    tools_tot = results.get("mcp_tools_verified", 21)
+    tools_tot = results.get("mcp_tools_verified", 27)
 
     parity_rows = results.get("parity_rows", [])
     parity_ok_n = sum(1 for r in parity_rows if r.get("match"))
@@ -996,7 +1012,7 @@ def render_validation_report(
         )
 
     tool_summary = (
-        f"**{tools_ok}/{tools_tot} tools** verified (`20` read/preview tools with `readOnlyHint=true, destructiveHint=false`; "
+        f"**{tools_ok}/{tools_tot} tools** verified (`{tools_tot - 1}` read/preview tools with `readOnlyHint=true, destructiveHint=false`; "
         "`apply_it_automation` verified with `readOnlyHint=false, destructiveHint=true` and 3 non-mutating safety guardrail checks)"
         if tools_ok == tools_tot
         else f"**{tools_ok}/{tools_tot} tools passed** ({tools_tot - tools_ok} tool check(s) failed)"

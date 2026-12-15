@@ -1,14 +1,15 @@
 pub mod args;
 pub mod format;
 pub mod handlers;
+pub mod phase1_format;
 
 use crate::config::AppConfig;
 use crate::error::AppError;
 
 use self::args::{Cli, Commands};
 use self::handlers::{
-    build_service, handle_auth, handle_dashboard, handle_events, handle_mcp, handle_monitors,
-    handle_rca, handle_reports,
+    build_service, handle_anomalies, handle_auth, handle_dashboard, handle_events, handle_mcp,
+    handle_monitors, handle_org, handle_problems, handle_rca, handle_reports, handle_security,
 };
 
 /// Dispatches the parsed CLI command to its corresponding handler.
@@ -41,9 +42,29 @@ pub async fn dispatch(cli: Cli) -> Result<(), AppError> {
             let service = build_service(&cli, &config, true)?;
             handle_rca(&cli, &service, rca_args).await
         }
-        Commands::Mcp => {
+        Commands::Problems(problems_args) => {
             let config = AppConfig::load(cli.dc)?;
-            handle_mcp(&cli, &config).await
+            let service = build_service(&cli, &config, true)?;
+            handle_problems(&cli, &service, problems_args).await
+        }
+        Commands::Anomalies(anomalies_args) => {
+            let config = AppConfig::load(cli.dc)?;
+            let service = build_service(&cli, &config, true)?;
+            handle_anomalies(&cli, &service, anomalies_args).await
+        }
+        Commands::Security(security_args) => {
+            let config = AppConfig::load(cli.dc)?;
+            let service = build_service(&cli, &config, true)?;
+            handle_security(&cli, &service, security_args).await
+        }
+        Commands::Org(org_args) => {
+            let config = AppConfig::load(cli.dc)?;
+            let service = build_service(&cli, &config, true)?;
+            handle_org(&cli, &service, org_args).await
+        }
+        Commands::Mcp(mcp_args) => {
+            let config = AppConfig::load(cli.dc)?;
+            handle_mcp(&cli, &config, mcp_args).await
         }
     }
 }

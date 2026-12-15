@@ -575,6 +575,60 @@ fn mcp_stdio_json_rpc_end_to_end() {
                 }
             }
         }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 23,
+            "method": "tools/call",
+            "params": {
+                "name": "inspect_problems",
+                "arguments": { "period": "30d", "problem_id": "prob-9001" }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 24,
+            "method": "tools/call",
+            "params": {
+                "name": "get_anomaly_insights",
+                "arguments": { "period": "7d" }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 25,
+            "method": "tools/call",
+            "params": {
+                "name": "get_security_posture",
+                "arguments": { "days_to_expiry": 30 }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 26,
+            "method": "tools/call",
+            "params": {
+                "name": "get_performance_rankings",
+                "arguments": { "monitor_type": "URL", "limit": 5 }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 27,
+            "method": "tools/call",
+            "params": {
+                "name": "get_sla_executive_report",
+                "arguments": { "group_id": "grp_prod_web" }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 28,
+            "method": "tools/call",
+            "params": {
+                "name": "get_org_context",
+                "arguments": { "monitor_id": "mon-103" }
+            }
+        }),
     ];
 
     {
@@ -600,8 +654,8 @@ fn mcp_stdio_json_rpc_end_to_end() {
         .collect();
     assert_eq!(
         lines.len(),
-        22,
-        "expected 22 JSON-RPC responses, got:\n{stdout_str}"
+        28,
+        "expected 28 JSON-RPC responses, got:\n{stdout_str}"
     );
 
     let mut by_id: HashMap<i64, Value> = HashMap::new();
@@ -643,8 +697,14 @@ fn mcp_stdio_json_rpc_end_to_end() {
         "preview_it_automation",
         "apply_it_automation",
         "run_full_rca",
+        "inspect_problems",
+        "get_anomaly_insights",
+        "get_security_posture",
+        "get_performance_rankings",
+        "get_sla_executive_report",
+        "get_org_context",
     ];
-    assert_eq!(tool_names.len(), 21);
+    assert_eq!(tool_names.len(), 27);
     for expected in expected_tools {
         assert!(tool_names.contains(expected), "missing tool {expected}");
     }
@@ -703,9 +763,15 @@ fn mcp_stdio_json_rpc_end_to_end() {
         "timeline",
         "availability",
         "sla",
+        "sla-exec",
         "performance",
+        "rankings",
         "summary",
         "logs",
+        "problems",
+        "anomalies",
+        "security",
+        "org",
         "outage-patterns",
         "alert-audit",
         "maint-audit",
@@ -715,7 +781,7 @@ fn mcp_stdio_json_rpc_end_to_end() {
         "rca",
         "help",
     ];
-    assert_eq!(prompt_names.len(), 26);
+    assert_eq!(prompt_names.len(), 32);
     for expected in expected_prompts {
         assert!(prompt_names.contains(expected), "missing prompt {expected}");
     }
@@ -767,12 +833,112 @@ fn mcp_stdio_json_rpc_end_to_end() {
             .expect("groups payload");
     assert_eq!(grp_payload.as_array().map(Vec::len), Some(4));
 
-    // 14-22. Phase 1, Phase 2, Phase 3 RCA + preview_it_automation MCP tools
-    for id in [14, 15, 16, 17, 18, 19, 20, 21, 22] {
+    // 14-28. RCA + Phase 1 composite MCP tools
+    for id in 14..=28 {
         let res = &by_id[&id]["result"];
         assert_ne!(res["isError"], Value::Bool(true), "tool id {id} errored");
         let text = res["content"][0]["text"].as_str().expect("text");
-        assert!(!text.contains('\n'), "expected compact RCA JSON");
-        let _: Value = serde_json::from_str(text).expect("valid RCA JSON");
+        assert!(!text.contains('\n'), "expected compact MCP JSON");
+        let _: Value = serde_json::from_str(text).expect("valid JSON");
     }
+}
+
+#[test]
+fn cli_phase1_subcommands_and_segment_type_validation() {
+    for args in [
+        vec!["problems", "list", "--mock", "--format", "json"],
+        vec!["anomalies", "list", "--mock", "--format", "json"],
+        vec!["anomalies", "count", "--mock", "--format", "json"],
+        vec!["anomalies", "settings", "--mock", "--format", "json"],
+        vec!["security", "posture", "--mock", "--format", "json"],
+        vec!["security", "ssl", "--mock", "--format", "json"],
+        vec!["security", "defacement", "--mock", "--format", "json"],
+        vec!["security", "rbl", "--mock", "--format", "json"],
+        vec!["security", "brand", "--mock", "--format", "json"],
+        vec!["org", "tags", "--mock", "--format", "json"],
+        vec!["org", "rules", "--mock", "--format", "json"],
+        vec!["org", "users", "--mock", "--format", "json"],
+        vec!["org", "dashboards", "--mock", "--format", "json"],
+        vec![
+            "org",
+            "context",
+            "--mock",
+            "--monitor",
+            "mon-103",
+            "--format",
+            "json",
+        ],
+        vec![
+            "reports", "top-n", "--mock", "--type", "URL", "--format", "json",
+        ],
+        vec![
+            "reports", "bottom-n", "--mock", "--type", "URL", "--format", "json",
+        ],
+        vec![
+            "reports",
+            "trend",
+            "--mock",
+            "--monitor",
+            "mon-103",
+            "--format",
+            "json",
+        ],
+        vec![
+            "reports",
+            "busy-hours",
+            "--mock",
+            "--monitor",
+            "mon-103",
+            "--format",
+            "json",
+        ],
+        vec![
+            "reports",
+            "sla",
+            "--mock",
+            "--group",
+            "grp_prod_web",
+            "--format",
+            "json",
+        ],
+        vec!["reports", "fleet-counts", "--mock", "--format", "json"],
+        vec![
+            "rca",
+            "native",
+            "--mock",
+            "--monitor",
+            "mon-103",
+            "--format",
+            "json",
+        ],
+        vec!["rca", "automation", "logs", "--mock", "--format", "json"],
+    ] {
+        let out = Command::new(bin_path())
+            .args(&args)
+            .output()
+            .expect("run cli");
+        assert!(
+            out.status.success(),
+            "cmd {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let _: Value = serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|e| panic!("invalid JSON for {:?}: {e}", args));
+    }
+
+    let bad_seg = Command::new(bin_path())
+        .args([
+            "reports",
+            "busy-hours",
+            "--mock",
+            "--monitor",
+            "mon-103",
+            "--segment-type",
+            "0",
+        ])
+        .output()
+        .expect("run busy-hours segment 0");
+    assert!(!bad_seg.status.success());
+    assert!(String::from_utf8_lossy(&bad_seg.stderr).contains("segment_type"));
 }

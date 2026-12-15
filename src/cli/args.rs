@@ -104,8 +104,20 @@ pub enum Commands {
     /// Run AIOps Root Cause Analysis (RCA) analyzers (outages, alerting, maintenance).
     Rca(RcaArgs),
 
+    /// Query Zia AIOps Problems and correlated causal paths.
+    Problems(ProblemsArgs),
+
+    /// Inspect Site24x7 anomaly detection settings, counts, and anomaly reports.
+    Anomalies(AnomaliesArgs),
+
+    /// Inspect SSL/TLS, FQDN expiry, website defacement, RBL blocklist, and brand reputation posture.
+    Security(SecurityArgs),
+
+    /// Query organization tags, configuration rules, users, status pages, and IT automation logs.
+    Org(OrgArgs),
+
     /// Launch the stdio Model Context Protocol (MCP) server for AI assistants.
-    Mcp,
+    Mcp(McpArgs),
 }
 
 // ---------------------------------------------------------------------------
@@ -324,6 +336,24 @@ pub enum ReportsCommands {
 
     /// Fetch recent poll logs for a single monitor.
     Logs(MonitorLogsArgs),
+
+    /// Fetch Top-N performance ranking by monitor type.
+    TopN(RankedReportArgs),
+
+    /// Fetch Bottom-N performance ranking by monitor type.
+    BottomN(BottomNReportArgs),
+
+    /// Fetch monthly performance and availability trend for a single monitor.
+    Trend(TrendReportArgs),
+
+    /// Fetch busy-hours response time segmentation for a single monitor.
+    BusyHours(BusyHoursArgs),
+
+    /// Fetch SLA policies and optional group SLA executive summary.
+    Sla(SlaExecArgs),
+
+    /// Fetch live fleet status counts globally and grouped by monitor type.
+    FleetCounts,
 }
 
 /// Mutually exclusive target selector requiring either `--monitor` or `--group`.
@@ -438,6 +468,9 @@ pub enum RcaCommands {
     /// Audit or apply Site24x7 IT Automation remediation actions.
     Automation(RcaAutomationArgs),
 
+    /// Fetch native Site24x7 per-outage RCA report (/monitors/rca/{id}).
+    Native(RcaNativeArgs),
+
     /// Run the full 6-part AIOps Root Cause Analysis orchestrator in parallel.
     Full(RcaFullArgs),
 }
@@ -452,6 +485,9 @@ pub struct RcaAutomationArgs {
 pub enum RcaAutomationCommands {
     /// Audit existing, unmapped, and KB-recommended IT Automations for a monitor.
     Audit(RcaAutomationAuditArgs),
+
+    /// Fetch IT Automation execution log report (/it_automation/log_report).
+    Logs(RcaAutomationLogsArgs),
 
     /// Create or reuse an IT Automation and map it to destination monitors (dry-run unless --confirm).
     Apply(RcaAutomationApplyArgs),
@@ -578,6 +614,229 @@ pub struct RcaScopeArgs {
     /// Lookback window in days (default 30).
     #[arg(long, default_value_t = 30, value_parser = parse_nonzero_u32)]
     pub days: u32,
+}
+
+#[derive(Debug, Args)]
+pub struct RcaNativeArgs {
+    /// Target monitor ID or name.
+    #[arg(long, required = true)]
+    pub monitor: String,
+
+    /// Outage start timestamp (auto-discovers latest outage when omitted).
+    #[arg(long)]
+    pub downtime: Option<String>,
+
+    /// Request raw diagnostic HTML/dig payload (`is_raw_data=true`).
+    #[arg(long, default_value_t = false)]
+    pub raw: bool,
+}
+
+#[derive(Debug, Args, Default)]
+pub struct RcaAutomationLogsArgs {
+    /// Date in YYYY-MM-DD format (defaults to today's local date).
+    #[arg(long)]
+    pub date: Option<String>,
+
+    /// Optional monitor ID or name filter.
+    #[arg(long)]
+    pub monitor: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct RankedReportArgs {
+    /// Site24x7 monitor type constant (e.g. URL, RESTAPI, SERVER, SSL_CERT).
+    #[arg(long = "type", default_value = "URL")]
+    pub monitor_type: String,
+
+    /// Report period (1h, 24h, today, yesterday, 7d, 30d).
+    #[arg(long, default_value = "24h")]
+    pub period: String,
+
+    /// Maximum rows to return (default 10).
+    #[arg(long, default_value_t = 10, value_parser = parse_nonzero_usize)]
+    pub limit: usize,
+}
+
+#[derive(Debug, Args)]
+pub struct BottomNReportArgs {
+    /// Site24x7 monitor type constant (e.g. URL, RESTAPI, SERVER).
+    #[arg(long = "type", default_value = "URL")]
+    pub monitor_type: String,
+
+    /// Report period (1h, 24h, today, yesterday, 7d, 30d).
+    #[arg(long, default_value = "24h")]
+    pub period: String,
+
+    /// Maximum rows to return (default 10).
+    #[arg(long, default_value_t = 10, value_parser = parse_nonzero_usize)]
+    pub limit: usize,
+
+    /// Optional monitor group ID or name filter.
+    #[arg(long)]
+    pub group: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct TrendReportArgs {
+    /// Target monitor ID or name.
+    #[arg(long, required = true)]
+    pub monitor: String,
+}
+
+#[derive(Debug, Args)]
+pub struct BusyHoursArgs {
+    /// Target monitor ID or name.
+    #[arg(long, required = true)]
+    pub monitor: String,
+
+    /// Report period (default 7d).
+    #[arg(long, default_value = "7d")]
+    pub period: String,
+
+    /// Segmentation type (1 = Hour of Day, 2 = Day of Week, 3 = Day of Month; 0 is rejected).
+    #[arg(long, default_value_t = 1)]
+    pub segment_type: u32,
+}
+
+#[derive(Debug, Args, Default)]
+pub struct SlaExecArgs {
+    /// Optional monitor group ID or name (auto-selects first group if omitted when available).
+    #[arg(long)]
+    pub group: Option<String>,
+
+    /// Report period (default 7d).
+    #[arg(long, default_value = "7d")]
+    pub period: String,
+}
+
+// ---------------------------------------------------------------------------
+// problems / anomalies / security / org / mcp
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Args)]
+pub struct ProblemsArgs {
+    #[command(subcommand)]
+    pub command: ProblemsCommands,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ProblemsCommands {
+    /// List AIOps detected Problems across the account.
+    List(ProblemsListArgs),
+
+    /// Fetch problem details and correlated causal paths by problem ID.
+    Get(ProblemsGetArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct ProblemsListArgs {
+    /// Period code or label (e.g. 5, 30d, 7d, 24h; default 30d).
+    #[arg(long, default_value = "30d")]
+    pub period: String,
+}
+
+#[derive(Debug, Args)]
+pub struct ProblemsGetArgs {
+    /// Problem ID to inspect.
+    pub id: String,
+}
+
+#[derive(Debug, Args)]
+pub struct AnomaliesArgs {
+    #[command(subcommand)]
+    pub command: AnomaliesCommands,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AnomaliesCommands {
+    /// List anomaly events/summaries for a period.
+    List(PeriodOptionalArgs),
+
+    /// Show likely, confirmed, and informational anomaly counts.
+    Count(PeriodOptionalArgs),
+
+    /// List configured anomaly detection scoring and alerting thresholds.
+    Settings,
+}
+
+#[derive(Debug, Args)]
+pub struct PeriodOptionalArgs {
+    /// Report period (default 7d).
+    #[arg(long, default_value = "7d")]
+    pub period: String,
+}
+
+#[derive(Debug, Args)]
+pub struct SecurityArgs {
+    #[command(subcommand)]
+    pub command: SecurityCommands,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SecurityCommands {
+    /// Parallel security posture rollup across SSL, FQDN, defacement, RBL, and brand reputation.
+    Posture(SecuritySslArgs),
+
+    /// Check SSL certificate grades, vulnerabilities, and FQDN domain/cert expiry.
+    Ssl(SecuritySslArgs),
+
+    /// Check website defacement monitor status and defaced link counts.
+    Defacement,
+
+    /// Check Real-time Blocklist (RBL) IP and domain findings.
+    Rbl,
+
+    /// Check Google Safe Browsing / brand reputation URL findings.
+    Brand,
+}
+
+#[derive(Debug, Args, Default)]
+pub struct SecuritySslArgs {
+    /// Optional expiry filter threshold in days (default alert window: 30).
+    #[arg(long)]
+    pub days_to_expiry: Option<u32>,
+}
+
+#[derive(Debug, Args)]
+pub struct OrgArgs {
+    #[command(subcommand)]
+    pub command: OrgCommands,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum OrgCommands {
+    /// List organization tags.
+    Tags,
+
+    /// List configuration rules.
+    Rules,
+
+    /// List Site24x7 users and account contacts.
+    Users,
+
+    /// List status pages and custom dashboard views.
+    Dashboards,
+
+    /// Parallel organization context summary (tags, rules, users, dashboards, automation logs).
+    Context(OrgContextArgs),
+}
+
+#[derive(Debug, Args, Default)]
+pub struct OrgContextArgs {
+    /// Date in YYYY-MM-DD for IT Automation log lookup (defaults to today).
+    #[arg(long)]
+    pub date: Option<String>,
+
+    /// Optional monitor ID or name to include notes and automation logs filter.
+    #[arg(long)]
+    pub monitor: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct McpArgs {
+    /// Comma-separated MCP tool modules to expose (default: core,aiops,security,reports,org).
+    #[arg(long, default_value = "core,aiops,security,reports,org")]
+    pub modules: String,
 }
 
 fn parse_nonzero_usize(s: &str) -> Result<usize, String> {

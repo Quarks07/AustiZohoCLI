@@ -982,6 +982,8 @@ pub struct MonitorDetail {
     pub timeout_secs: Option<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub locations: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<crate::api::phase1_models::MonitorNoteRecord>,
     pub raw_attributes: Value,
 }
 

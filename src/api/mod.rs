@@ -3,6 +3,8 @@ pub mod client;
 pub mod endpoints;
 pub mod mock_data;
 pub mod models;
+pub mod phase1_endpoints;
+pub mod phase1_models;
 pub mod query;
 pub mod rca;
 pub mod rca_endpoints;
@@ -11,6 +13,7 @@ pub mod rca_models;
 pub use client::{BackendMode, Site24x7Client};
 pub use endpoints::Site24x7Service;
 pub use models::*;
+pub use phase1_models::*;
 pub use query::*;
 pub use rca_models::*;
 
@@ -3058,5 +3061,136 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&temp_root);
         server_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn phase1_endpoints_mock_and_validation_and_1002_notes() {
+        let svc = mock_service();
+
+        // 1. Problems + Native RCA
+        let probs = svc
+            .inspect_problems(None, Some("prob-9001"), Some("mon-103"), None)
+            .await
+            .expect("inspect_problems");
+        assert_eq!(probs.total_count, 2);
+        assert!(probs.problem_detail.is_some());
+        assert!(
+            probs
+                .native_monitor_rca
+                .as_ref()
+                .is_some_and(|r| r.available)
+        );
+
+        // 2. Anomalies
+        let anom = svc
+            .get_anomaly_insights(None)
+            .await
+            .expect("anomaly insights");
+        assert_eq!(anom.counts.confirmed_count, 1);
+        assert_eq!(anom.items.len(), 2);
+        assert_eq!(anom.settings.len(), 1);
+
+        // 3. Security Posture
+        let sec = svc
+            .get_security_posture(Some(30))
+            .await
+            .expect("security posture");
+        assert_eq!(sec.total_ssl_certs, 2);
+        assert_eq!(sec.expiring_soon_count, 1);
+        assert_eq!(sec.overall_risk_level, "WARNING");
+
+        // 4. Performance rankings, trend, busy hours, and segment_type=0 validation
+        let err = svc
+            .get_busy_hours_report("mon-103", None, Some(0))
+            .await
+            .expect_err("segment_type=0 must be rejected");
+        assert!(matches!(err, AppError::InvalidArgument(_)));
+
+        let rank_fleet = svc
+            .get_performance_rankings(None, Some("URL"), None, Some(5), None)
+            .await
+            .expect("rankings fleet");
+        assert!(rank_fleet.top_n.is_some());
+        assert!(rank_fleet.bottom_n.is_some());
+
+        let rank_mon = svc
+            .get_performance_rankings(Some("mon-103"), None, None, None, Some(1))
+            .await
+            .expect("rankings monitor");
+        assert!(rank_mon.trend.is_some());
+        assert_eq!(
+            rank_mon
+                .busy_hours
+                .as_ref()
+                .and_then(|b| b.peak_bucket.as_ref())
+                .map(|p| p.bucket),
+            Some(14)
+        );
+
+        // 5. SLA Executive + Fleet Counts
+        let sla = svc
+            .get_sla_executive_report(Some("grp_prod_web"), None)
+            .await
+            .expect("sla executive");
+        assert_eq!(sla.settings_count, 1);
+        assert_eq!(
+            sla.executive_summary.as_ref().map(|e| e.total_monitors),
+            Some(2)
+        );
+        let counts = svc.get_fleet_status_counts().await.expect("fleet counts");
+        assert_eq!(counts.total, 12);
+        assert_eq!(counts.by_type.len(), 2);
+
+        // 6. Org Context + Monitor Notes (populated for mon-103, empty for 1002 mon-101)
+        let org = svc
+            .get_org_context(Some("2099-12-15"), Some("mon-103"))
+            .await
+            .expect("org context");
+        assert_eq!(org.tags_count, 1);
+        assert_eq!(org.users_count, 1);
+        assert_eq!(org.automation_logs_count, 1);
+        assert_eq!(org.monitor_notes.len(), 1);
+
+        let empty_notes = svc.get_monitor_notes_or_empty("mon-101").await;
+        assert!(empty_notes.is_empty());
+
+        // 7. Live axum 404 / error_code 1002 notes test
+        let app = Router::new().route(
+            "/api/monitors/notes/{id}",
+            get(|| async {
+                (
+                    StatusCode::NOT_FOUND,
+                    r#"{"error_code":1002,"message":"Data not found."}"#,
+                )
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.expect("serve");
+        });
+        let auth = Arc::new(
+            AuthManager::with_store(
+                AppConfig::default(),
+                Box::new(StaticTokenStore {
+                    bundle: TokenBundle {
+                        access_token: "live-tok".to_string(),
+                        refresh_token: "ref".to_string(),
+                        expires_at: Utc::now() + Duration::minutes(30),
+                        dc: DataCenter::Com,
+                        scopes: vec![],
+                    },
+                }),
+            )
+            .expect("auth"),
+        );
+        let live_client =
+            Site24x7Client::live_with_cache_path(auth, format!("http://{addr}/api"), false, None)
+                .expect("client");
+        let live_svc = Site24x7Service::new(live_client);
+        let notes = live_svc
+            .get_monitor_notes_or_empty("77012000000004049")
+            .await;
+        assert!(notes.is_empty());
     }
 }

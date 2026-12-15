@@ -212,11 +212,36 @@ run_cmd_check "rca alerting (json)" json rca alerting --days 30 --format json
 run_cmd_check "rca activity (json)" json rca activity --monitor "$MON_ID" --hours 24 --format json
 run_cmd_check "rca maintenance (json)" json rca maintenance --days 30 --format json
 run_cmd_check "rca automation audit (json)" json rca automation audit --monitor "$MON_ID" --format json
+run_cmd_check "rca automation logs (json)" json rca automation logs --format json
+run_cmd_check "rca native (json)" json rca native --monitor "$MON_ID" --format json
 run_cmd_check "rca full (json)" json rca full --monitor "$MON_ID" --days 30 --hours 24 --format json
+
+# 6b. Phase 1 Domains (Problems, Anomalies, Security, Org, Extended Reports)
+run_cmd_check "problems list (json)" json problems list --period 30d --format json
+run_cmd_check "anomalies list (json)" json anomalies list --period 7d --format json
+run_cmd_check "anomalies count (json)" json anomalies count --period 7d --format json
+run_cmd_check "anomalies settings (json)" json anomalies settings --format json
+run_cmd_check "security posture (json)" json security posture --days-to-expiry 30 --format json
+run_cmd_check "security ssl (json)" json security ssl --format json
+run_cmd_check "security defacement (json)" json security defacement --format json
+run_cmd_check "security rbl (json)" json security rbl --format json
+run_cmd_check "security brand (json)" json security brand --format json
+run_cmd_check "org tags (json)" json org tags --format json
+run_cmd_check "org rules (json)" json org rules --format json
+run_cmd_check "org users (json)" json org users --format json
+run_cmd_check "org dashboards (json)" json org dashboards --format json
+run_cmd_check "org context (json)" json org context --monitor "$MON_ID" --format json
+run_cmd_check "reports top-n (json)" json reports top-n --type URL --period 24h --limit 5 --format json
+run_cmd_check "reports bottom-n (json)" json reports bottom-n --type URL --period 24h --limit 5 --format json
+run_cmd_check "reports trend (json)" json reports trend --monitor "$MON_ID" --format json
+run_cmd_check "reports busy-hours (json)" json reports busy-hours --monitor "$MON_ID" --period 7d --format json
+run_cmd_check "reports sla (json)" json reports sla --period 7d --format json
+run_cmd_check "reports fleet-counts (json)" json reports fleet-counts --format json
 
 # 7. Graceful Error Handling Checks (non-zero exit, zero panics)
 run_err_check "error: invalid monitor id" "" monitors get nonexistent-mon-999999999
 run_err_check "error: invalid period" "" reports availability --monitor "$MON_ID" --period bad_period_xyz
+run_err_check "error: invalid segment_type 0" "segment_type" reports busy-hours --monitor "$MON_ID" --segment-type 0
 run_err_check "error: unknown columns flag" "Valid columns:" monitors list --columns nonexistent_col_xyz
 run_err_check "error: reports missing target" "" reports availability
 
@@ -236,6 +261,12 @@ msgs = [
     {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "get_monitor_timeline", "arguments": {"monitor_id": mon_id, "period": "24h", "logs_limit": 3}}},
     {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "run_full_rca", "arguments": {"monitor_id": mon_id, "days": 30, "activity_hours": 24}}},
     {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "preview_it_automation", "arguments": {"mode": "create", "destination_monitor_ids": [mon_id], "name": "qa-preview-only", "action_type": "webhook", "config": {"action_url": "https://example.invalid/hook"}}}},
+    {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "inspect_problems", "arguments": {"period": "30d", "monitor_id": mon_id}}},
+    {"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "get_anomaly_insights", "arguments": {"period": "7d"}}},
+    {"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {"name": "get_security_posture", "arguments": {"days_to_expiry": 30}}},
+    {"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {"name": "get_performance_rankings", "arguments": {"monitor_type": "URL", "limit": 5}}},
+    {"jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": {"name": "get_sla_executive_report", "arguments": {"period": "7d"}}},
+    {"jsonrpc": "2.0", "id": 13, "method": "tools/call", "params": {"name": "get_org_context", "arguments": {"monitor_id": mon_id}}},
 ]
 for m in msgs:
     print(json.dumps(m))
@@ -263,14 +294,19 @@ for idx, line in enumerate(lines, 1):
 
 tools = by_id.get(2, {}).get("result", {}).get("tools", [])
 prompts = by_id.get(3, {}).get("result", {}).get("prompts", [])
-if len(tools) != 21:
-    print(f"FAIL|expected 21 MCP tools, got {len(tools)}")
+if len(tools) != 27:
+    print(f"FAIL|expected 27 MCP tools, got {len(tools)}")
     sys.exit(0)
-if len(prompts) != 26:
-    print(f"FAIL|expected 26 MCP prompts, got {len(prompts)}")
+if len(prompts) != 32:
+    print(f"FAIL|expected 32 MCP prompts, got {len(prompts)}")
     sys.exit(0)
 
-for tid, name in [(4, "get_triage_snapshot"), (5, "get_monitor_timeline"), (6, "run_full_rca"), (7, "preview_it_automation")]:
+for tid, name in [
+    (4, "get_triage_snapshot"), (5, "get_monitor_timeline"), (6, "run_full_rca"),
+    (7, "preview_it_automation"), (8, "inspect_problems"), (9, "get_anomaly_insights"),
+    (10, "get_security_posture"), (11, "get_performance_rankings"),
+    (12, "get_sla_executive_report"), (13, "get_org_context"),
+]:
     res = by_id.get(tid, {}).get("result", {})
     if res.get("isError") is True:
         txt = (res.get("content") or [{}])[0].get("text", "")
@@ -282,7 +318,7 @@ for tid, name in [(4, "get_triage_snapshot"), (5, "get_monitor_timeline"), (6, "
         print("FAIL|preview_it_automation had executed != false")
         sys.exit(0)
 
-print(f"PASS|tools={len(tools)} prompts={len(prompts)} calls=4 ok")
+print(f"PASS|tools={len(tools)} prompts={len(prompts)} calls=10 ok")
 PY
 )
   if [[ "$MCP_CHECK" == PASS\|* ]]; then

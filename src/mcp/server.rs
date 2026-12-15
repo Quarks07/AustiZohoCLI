@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -8,6 +9,7 @@ use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabiliti
 use rmcp::{ErrorData, ServerHandler, prompt_handler, tool, tool_handler, tool_router};
 use serde::Serialize;
 
+use crate::api::phase1_endpoints::parse_period_or_default;
 use crate::api::{
     AvailabilitySortField, DashboardSortField, EventFilter, EventSortField, MonitorFilter,
     MonitorSortField, MonitorStatus, ReportPeriod, Site24x7Service, SortOrder,
@@ -17,10 +19,12 @@ use crate::error::AppError;
 use super::params::{
     AnalyzeActivityChangesParams, AnalyzeOutagePatternsParams, ApplyItAutomationParams,
     AuditAlertingConfigParams, AuditItAutomationsParams, AuditMaintenanceParams,
-    AvailabilityReportParams, DashboardOverviewParams, GetDependencyImpactParams, GetMonitorParams,
-    ListEventsParams, ListMonitorGroupsParams, ListMonitorsParams, MonitorTimelineParams,
-    OutagesReportParams, PerformanceReportParams, PollLogsParams, PreviewItAutomationParams,
-    RunFullRcaParams, SummaryReportParams, TriageSnapshotParams,
+    AvailabilityReportParams, DashboardOverviewParams, GetAnomalyInsightsParams,
+    GetDependencyImpactParams, GetMonitorParams, GetOrgContextParams, GetPerformanceRankingsParams,
+    GetSecurityPostureParams, GetSlaExecutiveReportParams, InspectProblemsParams, ListEventsParams,
+    ListMonitorGroupsParams, ListMonitorsParams, MonitorTimelineParams, OutagesReportParams,
+    PerformanceReportParams, PollLogsParams, PreviewItAutomationParams, RunFullRcaParams,
+    SummaryReportParams, TriageSnapshotParams,
 };
 
 const SERVER_INSTRUCTIONS: &str = "Query Site24x7 monitors, NOC health dashboards, paginated \
@@ -41,9 +45,38 @@ pub struct Site24x7McpServer {
 
 impl Site24x7McpServer {
     pub fn new(service: Arc<Site24x7Service>) -> Self {
+        Self::with_modules(
+            service,
+            &[
+                "core".to_string(),
+                "aiops".to_string(),
+                "security".to_string(),
+                "reports".to_string(),
+                "org".to_string(),
+            ],
+        )
+    }
+
+    pub fn with_modules(service: Arc<Site24x7Service>, modules: &[String]) -> Self {
+        let mut tool_router = Self::tool_router();
+        let enabled: HashSet<String> = modules
+            .iter()
+            .map(|m| m.trim().to_ascii_lowercase())
+            .filter(|m| !m.is_empty())
+            .collect();
+        let allow_all = enabled.is_empty() || enabled.contains("all");
+
+        if !allow_all {
+            for (tool_name, module_name) in TOOL_MODULES {
+                if !enabled.contains(*module_name) {
+                    tool_router.remove_route(tool_name);
+                }
+            }
+        }
+
         Self {
             service,
-            tool_router: Self::tool_router(),
+            tool_router,
             prompt_router: Self::prompt_router(),
         }
     }
@@ -56,6 +89,36 @@ impl Site24x7McpServer {
         self.prompt_router.list_all()
     }
 }
+
+const TOOL_MODULES: &[(&str, &str)] = &[
+    ("list_monitors", "core"),
+    ("get_monitor", "core"),
+    ("list_monitor_groups", "core"),
+    ("get_dashboard_overview", "core"),
+    ("list_events", "core"),
+    ("get_triage_snapshot", "core"),
+    ("get_monitor_timeline", "core"),
+    ("get_availability_report", "reports"),
+    ("get_performance_report", "reports"),
+    ("get_summary_report", "reports"),
+    ("get_outages_report", "reports"),
+    ("get_poll_logs", "reports"),
+    ("get_performance_rankings", "reports"),
+    ("get_sla_executive_report", "reports"),
+    ("analyze_outage_patterns", "aiops"),
+    ("audit_alerting_config", "aiops"),
+    ("audit_maintenance", "aiops"),
+    ("get_dependency_impact", "aiops"),
+    ("analyze_activity_changes", "aiops"),
+    ("audit_it_automations", "aiops"),
+    ("preview_it_automation", "aiops"),
+    ("apply_it_automation", "aiops"),
+    ("run_full_rca", "aiops"),
+    ("inspect_problems", "aiops"),
+    ("get_anomaly_insights", "aiops"),
+    ("get_security_posture", "security"),
+    ("get_org_context", "org"),
+];
 
 #[tool_router]
 impl Site24x7McpServer {
@@ -570,6 +633,135 @@ impl Site24x7McpServer {
                 params.activity_hours,
                 params.refresh,
             )
+            .await;
+        Ok(to_tool_result(res))
+    }
+
+    #[tool(
+        name = "inspect_problems",
+        description = "List AIOps Problems and optionally fetch problem details/causal paths or native Site24x7 per-outage RCA (/monitors/rca).",
+        annotations(read_only_hint = true, destructive_hint = false)
+    )]
+    pub async fn inspect_problems(
+        &self,
+        Parameters(params): Parameters<InspectProblemsParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let res = async {
+            let period =
+                parse_period_or_default(params.period.as_deref(), ReportPeriod::Last30Days)?;
+            self.service
+                .inspect_problems(
+                    Some(period),
+                    params.problem_id.as_deref(),
+                    params.monitor_id.as_deref(),
+                    params.downtime.as_deref(),
+                )
+                .await
+        }
+        .await;
+        Ok(to_tool_result(res))
+    }
+
+    #[tool(
+        name = "get_anomaly_insights",
+        description = "Concurrently fetch anomaly summary report, likely/confirmed counts, and anomaly detection settings.",
+        annotations(read_only_hint = true, destructive_hint = false)
+    )]
+    pub async fn get_anomaly_insights(
+        &self,
+        Parameters(params): Parameters<GetAnomalyInsightsParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let res = async {
+            let period =
+                parse_period_or_default(params.period.as_deref(), ReportPeriod::Last7Days)?;
+            self.service.get_anomaly_insights(Some(period)).await
+        }
+        .await;
+        Ok(to_tool_result(res))
+    }
+
+    #[tool(
+        name = "get_security_posture",
+        description = "Concurrently audit SSL grades, FQDN cert/domain expiry, website defacement, RBL blocklists, and brand reputation in 1 call.",
+        annotations(read_only_hint = true, destructive_hint = false)
+    )]
+    pub async fn get_security_posture(
+        &self,
+        Parameters(params): Parameters<GetSecurityPostureParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let res = self
+            .service
+            .get_security_posture(params.days_to_expiry)
+            .await;
+        Ok(to_tool_result(res))
+    }
+
+    #[tool(
+        name = "get_performance_rankings",
+        description = "Fetch Top-N & Bottom-N fleet rankings by monitor type, or monthly trend + busy-hours segmentation when monitor_id is provided.",
+        annotations(read_only_hint = true, destructive_hint = false)
+    )]
+    pub async fn get_performance_rankings(
+        &self,
+        Parameters(params): Parameters<GetPerformanceRankingsParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let res = async {
+            let default_period = if params
+                .monitor_id
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
+            {
+                ReportPeriod::Last7Days
+            } else {
+                ReportPeriod::Last24Hours
+            };
+            let period = parse_period_or_default(params.period.as_deref(), default_period)?;
+            self.service
+                .get_performance_rankings(
+                    params.monitor_id.as_deref(),
+                    params.monitor_type.as_deref(),
+                    Some(period),
+                    params.limit,
+                    params.segment_type,
+                )
+                .await
+        }
+        .await;
+        Ok(to_tool_result(res))
+    }
+
+    #[tool(
+        name = "get_sla_executive_report",
+        description = "Concurrently fetch configured SLA policies and group SLA executive summary.",
+        annotations(read_only_hint = true, destructive_hint = false)
+    )]
+    pub async fn get_sla_executive_report(
+        &self,
+        Parameters(params): Parameters<GetSlaExecutiveReportParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let res = async {
+            let period =
+                parse_period_or_default(params.period.as_deref(), ReportPeriod::Last7Days)?;
+            self.service
+                .get_sla_executive_report(params.group_id.as_deref(), Some(period))
+                .await
+        }
+        .await;
+        Ok(to_tool_result(res))
+    }
+
+    #[tool(
+        name = "get_org_context",
+        description = "Concurrently fetch tags, configuration rules, users, status pages, dashboard views, IT automation logs, and optional monitor notes.",
+        annotations(read_only_hint = true, destructive_hint = false)
+    )]
+    pub async fn get_org_context(
+        &self,
+        Parameters(params): Parameters<GetOrgContextParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let res = self
+            .service
+            .get_org_context(params.date.as_deref(), params.monitor_id.as_deref())
             .await;
         Ok(to_tool_result(res))
     }

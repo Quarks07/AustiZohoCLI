@@ -15,7 +15,7 @@ Both modes share a single typed Rust core (`src/api/` and `src/auth/`), so live 
              ┌───────────────┴───────────────┐
              ▼                               ▼
    Terminal CLI (`src/cli/`)       MCP Server (`src/mcp/`)
-   table | json | csv              rmcp stdio JSON-RPC (21 tools, 26 prompts)
+   table | json | csv              rmcp stdio JSON-RPC (27 tools, 32 prompts)
              └───────────────┬───────────────┘
                              ▼
                Site24x7Service (`src/api/`)
@@ -29,9 +29,10 @@ Both modes share a single typed Rust core (`src/api/` and `src/auth/`), so live 
 | **Monitors** (`#/home/monitors`) | `s247 monitors list`, `get`, `groups` | `list_monitors`, `get_monitor`, `list_monitor_groups` |
 | **Dashboards** (`#/home/dashboards`) | `s247 dashboard overview`, `noc`, `by-group`, `by-type` | `get_dashboard_overview`, `get_triage_snapshot` |
 | **Events** (`#/events`) | `s247 events list`, `alarms`, `outages` | `list_events`, `get_monitor_timeline` |
-| **Reports** (`#/reports/`) | `s247 reports availability`, `performance`, `summary`, `outages`, `logs` | `get_availability_report`, `get_performance_report`, `get_summary_report`, `get_outages_report`, `get_poll_logs` |
-| **AIOps RCA** | `s247 rca deps`, `outages`, `alerting`, `activity`, `maintenance`, `automation`, `full` | `get_dependency_impact`, `analyze_outage_patterns`, `audit_alerting_config`, `get_change_attribution`, `audit_maintenance_windows`, `audit_it_automation`, `preview_it_automation`, `apply_it_automation`, `run_full_rca` |
-| **Authentication & MCP** | `s247 auth login`, `status`, `verify`, `refresh`, `logout`, `s247 mcp` | — |
+| **Reports** (`#/reports/`) | `s247 reports availability`, `performance`, `summary`, `outages`, `logs`, `top-n`, `bottom-n`, `trend`, `busy-hours`, `sla`, `fleet-counts` | `get_availability_report`, `get_performance_report`, `get_summary_report`, `get_outages_report`, `get_poll_logs`, `get_performance_rankings`, `get_sla_executive_report` |
+| **AIOps RCA, Problems & Anomalies** | `s247 rca deps`, `outages`, `alerting`, `activity`, `maintenance`, `automation`, `native`, `full`; `s247 problems list`, `get`; `s247 anomalies list`, `count`, `settings` | `get_dependency_impact`, `analyze_outage_patterns`, `audit_alerting_config`, `get_change_attribution`, `audit_maintenance_windows`, `audit_it_automation`, `preview_it_automation`, `apply_it_automation`, `run_full_rca`, `inspect_problems`, `get_anomaly_insights` |
+| **Security & Org** | `s247 security posture`, `ssl`, `defacement`, `rbl`, `brand`; `s247 org tags`, `rules`, `users`, `dashboards`, `context` | `get_security_posture`, `get_org_context` |
+| **Authentication & MCP** | `s247 auth login`, `status`, `verify`, `refresh`, `logout`, `s247 mcp [--modules ...]` | — |
 
 ---
 
@@ -215,15 +216,15 @@ Copy [`.mcp.json.example`](.mcp.json.example) to `.mcp.json` in your repository 
 }
 ```
 
-### 4. Claude Code Slash-Command Skills (26 Prompts)
+### 4. Claude Code Slash-Command Skills (32 Prompts)
 
-26 pre-built Claude Code skills are checked into `.claude/skills/s247-*/SKILL.md` and mirrored as native MCP prompts on `s247 mcp`:
+32 pre-built Claude Code skills are checked into `.claude/skills/s247-*/SKILL.md` and mirrored as native MCP prompts on `s247 mcp` (use `--modules core,aiops,security,reports,org` to filter exposed MCP tool modules):
 
 - **Dashboards:** `/s247-overview`, `/s247-triage`, `/s247-noc`, `/s247-groups`, `/s247-types`
 - **Monitors:** `/s247-monitors`, `/s247-down`, `/s247-slow`, `/s247-monitor`
 - **Events:** `/s247-events`, `/s247-alarms`, `/s247-outages`, `/s247-timeline`
-- **Reports:** `/s247-availability`, `/s247-sla`, `/s247-performance`, `/s247-summary`, `/s247-logs`
-- **AIOps RCA & Help:** `/s247-rca`, `/s247-deps`, `/s247-outage-patterns`, `/s247-alert-audit`, `/s247-activity`, `/s247-maint-audit`, `/s247-automation`, `/s247-help`
+- **Reports:** `/s247-availability`, `/s247-sla`, `/s247-sla-exec`, `/s247-performance`, `/s247-rankings`, `/s247-summary`, `/s247-logs`
+- **AIOps RCA, Problems, Anomalies, Security, Org & Help:** `/s247-problems`, `/s247-anomalies`, `/s247-security`, `/s247-org`, `/s247-rca`, `/s247-deps`, `/s247-outage-patterns`, `/s247-alert-audit`, `/s247-activity`, `/s247-maint-audit`, `/s247-automation`, `/s247-help`
 
 ---
 

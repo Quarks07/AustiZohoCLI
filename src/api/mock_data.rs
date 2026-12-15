@@ -22,6 +22,45 @@ pub fn response_for_path(path: &str) -> Result<&'static str, AppError> {
         "/reports/events" => Ok(INFRA_EVENTS_JSON),
         "/azure/activity_logs" => Ok(AZURE_ACTIVITY_LOGS_JSON),
         "/it_automation" => Ok(IT_AUTOMATION_JSON),
+        "/it_automation/log_report" => Ok(IT_AUTOMATION_LOG_REPORT_JSON),
+        "/problems" => Ok(PROBLEMS_JSON),
+        "/anomaly_settings" => Ok(ANOMALY_SETTINGS_JSON),
+        "/reports/anomaly" => Ok(ANOMALY_REPORT_JSON),
+        "/reports/anomaly/count" => Ok(ANOMALY_COUNT_JSON),
+        "/reports/ssl_cert/all" => Ok(SSL_CERT_ALL_JSON),
+        "/reports/fqdn/ssl_domain_reports" => Ok(FQDN_SSL_DOMAIN_JSON),
+        "/reports/website_defacement/all" => Ok(WEBSITE_DEFACEMENT_ALL_JSON),
+        "/reports/rbl/all" => Ok(RBL_ALL_JSON),
+        "/reports/brand_reputation/all" => Ok(BRAND_REPUTATION_ALL_JSON),
+        "/sla_settings" => Ok(SLA_SETTINGS_JSON),
+        "/monitors/status/count" => Ok(MONITORS_STATUS_COUNT_JSON),
+        "/monitor_types/status/count" => Ok(MONITOR_TYPES_STATUS_COUNT_JSON),
+        "/status_dashboards" => Ok(STATUS_DASHBOARDS_JSON),
+        "/dashboard_views" => Ok(DASHBOARD_VIEWS_JSON),
+        "/tags" => Ok(TAGS_JSON),
+        "/rules" => Ok(RULES_JSON),
+        "/users" => Ok(USERS_JSON),
+        p if p.starts_with("/problems/") && p.ends_with("/causal_paths") => {
+            Ok(PROBLEM_CAUSAL_PATHS_JSON)
+        }
+        p if p.starts_with("/problems/") => Ok(PROBLEM_DETAIL_JSON),
+        p if p.starts_with("/monitors/rca/") => Ok(MONITOR_RCA_JSON),
+        p if p.starts_with("/monitors/notes/") => {
+            let id = p.trim_start_matches("/monitors/notes/");
+            if id == "mon-103" || id == "77012000000004049" {
+                Ok(MONITOR_NOTES_JSON)
+            } else {
+                Err(AppError::ApiError {
+                    code: 1002,
+                    message: "Data not found.".to_string(),
+                })
+            }
+        }
+        p if p.starts_with("/reports/top_n/") => Ok(TOP_N_JSON),
+        p if p.starts_with("/reports/bottom_n/") => Ok(BOTTOM_N_JSON),
+        p if p.starts_with("/reports/trend/") => Ok(TREND_JSON),
+        p if p.starts_with("/reports/busy_hours/") => Ok(BUSY_HOURS_JSON),
+        p if p.starts_with("/reports/sla_reports/executive_summary/") => Ok(SLA_EXEC_SUMMARY_JSON),
         p if p.starts_with("/monitors/dependency_tree/") => {
             let id = p.trim_start_matches("/monitors/dependency_tree/");
             Ok(dependency_tree_json(id))
@@ -1637,4 +1676,537 @@ const IT_AUTOMATION_JSON: &str = r#"{
       }
     ]
   }
+}"#;
+
+const PROBLEMS_JSON: &str = r#"{
+  "code": 0,
+  "message": "success",
+  "data": {
+    "totalCount": 2,
+    "problems": [
+      {
+        "problem_id": "prob-9001",
+        "problem_title": "Checkout API latency spike and upstream payment timeout",
+        "problem_status": "OPEN",
+        "rca_status": "COMPLETED",
+        "issue_type": "CONTRIBUTION",
+        "smart_group_name": "Core Checkout Cluster",
+        "start_time": "2099-12-15T10:15:00Z",
+        "description": "Correlated HTTP 504 errors across Payments Gateway API and Redis Session Cluster."
+      },
+      {
+        "problem_id": "prob-9002",
+        "problem_title": "Elevated SSL handshake latency on edge ingress",
+        "problem_status": "CLOSED",
+        "rca_status": "COMPLETED",
+        "issue_type": "ANOMALY",
+        "smart_group_name": "Edge TLS Pool",
+        "start_time": "2099-12-14T04:10:00Z",
+        "end_time": "2099-12-14T04:22:00Z",
+        "description": "Transient TLS handshake regression resolved after edge reload."
+      }
+    ]
+  }
+}"#;
+
+const PROBLEM_DETAIL_JSON: &str = r#"{
+  "code": 0,
+  "message": "success",
+  "data": {
+    "problem_id": "prob-9001",
+    "problem_title": "Checkout API latency spike and upstream payment timeout",
+    "problem_status": "OPEN",
+    "rca_status": "COMPLETED",
+    "issue_type": "CONTRIBUTION",
+    "smart_group_name": "Core Checkout Cluster",
+    "start_time": "2099-12-15T10:15:00Z",
+    "description": "Correlated HTTP 504 errors across Payments Gateway API and Redis Session Cluster."
+  }
+}"#;
+
+const PROBLEM_CAUSAL_PATHS_JSON: &str = r#"{
+  "code": 0,
+  "message": "success",
+  "data": [
+    {
+      "causal_path_id": "cp-1",
+      "detection_type": "CORRELATION",
+      "root_cause_reason": "Upstream connection pool saturation on Payments Gateway API",
+      "source_attribute_detail": {
+        "monitor_id": "mon-103",
+        "monitor_name": "Payments Gateway API",
+        "attribute_name": "Response Time",
+        "severity": "Critical"
+      }
+    }
+  ]
+}"#;
+
+const MONITOR_RCA_JSON: &str = r#"{
+  "code": 0,
+  "message": "success",
+  "data": {
+    "outage_id": "out-rca-103",
+    "monitor_id": "mon-103",
+    "display_name": "Payments Gateway API",
+    "website": "https://api.example.com/v1/payments",
+    "downtime_start": "2099-12-15T10:15:00Z",
+    "downtime_end": "2099-12-15T10:25:00Z",
+    "down_duration": "10 Mins",
+    "location_name": "Virginia - US",
+    "status": "0",
+    "reason": "HTTP 504 Gateway Timeout from origin upstream",
+    "dig_output": {"answer": "203.0.113.42"},
+    "mtr_net_path": {"hops": 9, "packet_loss_pct": 0.0},
+    "location_rca_details": {"failed_locations": ["Virginia - US", "Frankfurt - DE"]}
+  }
+}"#;
+
+const MONITOR_NOTES_JSON: &str = r#"{
+  "code": 0,
+  "message": "success",
+  "data": [
+    {
+      "note_id": "note-103-1",
+      "note": "Primary payments upstream uses circuit-breaker fallback on eu-west.",
+      "user_name": "sre-oncall@example.com",
+      "updated_time": "2099-12-10T08:00:00Z"
+    }
+  ]
+}"#;
+
+const ANOMALY_SETTINGS_JSON: &str = r#"{
+  "code": 0,
+  "message": "success",
+  "data": [
+    {
+      "attribute_group_id": "ag-all",
+      "attribute_group_name": "All Attributes",
+      "enable_scoring": true,
+      "enable_alerting": true,
+      "l1": 20,
+      "l2": 50,
+      "l3": 80
+    }
+  ]
+}"#;
+
+const ANOMALY_COUNT_JSON: &str = r#"{
+  "code": 0,
+  "message": "success",
+  "data": {
+    "likely": { "count": 2, "name": "Likely Anomalies" },
+    "confirmed": { "count": 1, "name": "Confirmed Anomalies" },
+    "info": { "count": 3, "name": "Informational" }
+  }
+}"#;
+
+const ANOMALY_REPORT_JSON: &str = r#"{
+  "code": 0,
+  "message": "success",
+  "data": {
+    "monthly_anomaly_data": [],
+    "anomaly_summary": {
+      "monitors": [
+        {
+          "monitor_id": "mon-103",
+          "monitor_name": "Payments Gateway API",
+          "attribute_name": "Response Time",
+          "severity": "Confirmed",
+          "anomaly_score": 86.5,
+          "occurred_time": "2099-12-15T09:40:00Z",
+          "reason": "Response time 2450ms exceeded baseline 310ms (+690%)"
+        },
+        {
+          "monitor_id": "mon-106",
+          "monitor_name": "App Server Worker 02",
+          "attribute_name": "CPU Utilization",
+          "severity": "Likely",
+          "anomaly_score": 58.0,
+          "occurred_time": "2099-12-15T08:15:00Z",
+          "reason": "Sustained CPU spike above weekday baseline"
+        }
+      ],
+      "monitor_groups": []
+    }
+  }
+}"#;
+
+const SSL_CERT_ALL_JSON: &str = r#"{
+  "code": 0,
+  "message": "success",
+  "data": {
+    "ssl_cert_report": [
+      {
+        "no": 1,
+        "host_name": "api.example.com",
+        "grade": "A+",
+        "expire": "68",
+        "expiry_date": "2099-02-21T16:54:51Z",
+        "issued_date": "2098-11-23T16:54:52Z",
+        "vuln": 0,
+        "status": 1
+      },
+      {
+        "no": 2,
+        "host_name": "legacy-edge.example.com",
+        "grade": "B",
+        "expire": "14",
+        "expiry_date": "2099-01-01T00:00:00Z",
+        "issued_date": "2098-01-01T00:00:00Z",
+        "vuln": 1,
+        "status": 2
+      }
+    ]
+  }
+}"#;
+
+const FQDN_SSL_DOMAIN_JSON: &str = r#"{
+  "code": 0,
+  "message": "success",
+  "data": {
+    "fqdn_details": [
+      {
+        "name": "SSL - api.example.com",
+        "monitor_type": "SSL_CERT",
+        "ssl_expiry_days": 68,
+        "domain_expiry_days": 240
+      },
+      {
+        "name": "SSL - legacy-edge.example.com",
+        "monitor_type": "SSL_CERT",
+        "ssl_expiry_days": 14,
+        "domain_expiry_days": "-"
+      }
+    ]
+  }
+}"#;
+
+const WEBSITE_DEFACEMENT_ALL_JSON: &str = r#"{
+  "code": 0,
+  "message": "success",
+  "data": {
+    "report_details": {
+      "monitor_count": 1,
+      "total_links_count": 24,
+      "total_defaced_links_count": 0
+    },
+    "website_defacement_report": [
+      {
+        "monitorId": "mon-101",
+        "display_name": "Production Web Storefront",
+        "url": "https://shop.example.com",
+        "status": 1,
+        "links_count": 24,
+        "defaced_links_count": 0
+      }
+    ]
+  }
+}"#;
+
+const RBL_ALL_JSON: &str = r#"{
+  "code": 0,
+  "message": "success",
+  "data": {
+    "report_details": {
+      "totalDomains": "2",
+      "totalIps": "2",
+      "blDomainCount": "0",
+      "blIpCount": "0"
+    },
+    "rbl_ip_report": []
+  }
+}"#;
+
+const BRAND_REPUTATION_ALL_JSON: &str = r#"{
+  "code": 0,
+  "message": "success",
+  "data": {
+    "report_details": {
+      "total_url": 2,
+      "malware_count": "0",
+      "phishing_count": "0",
+      "unwanted_software_count": "0",
+      "threat_type": "ALL"
+    },
+    "brand_reputation_report": [
+      {
+        "url": "https://shop.example.com",
+        "status": true,
+        "is_malware": false,
+        "is_phishing": false,
+        "is_unwanted_software": false,
+        "gsb_threat_info": ""
+      },
+      {
+        "url": "https://api.example.com",
+        "status": true,
+        "is_malware": false,
+        "is_phishing": false,
+        "is_unwanted_software": false,
+        "gsb_threat_info": ""
+      }
+    ]
+  }
+}"#;
+
+const TOP_N_JSON: &str = r#"{
+  "code": 0,
+  "message": "success",
+  "data": {
+    "report": [
+      {
+        "monitor_id": "mon-103",
+        "monitor_name": "Payments Gateway API",
+        "responsetime": { "average": 2450.0, "min": 420.0, "max": 4890.0 },
+        "throughput": { "average": 14.2, "min": 8.0, "max": 22.0 },
+        "firstbyte_time": { "average": 1820.0, "min": 290.0, "max": 3910.0 }
+      },
+      {
+        "monitor_id": "mon-104",
+        "monitor_name": "Auth Token Service",
+        "responsetime": { "average": 890.0, "min": 180.0, "max": 1950.0 },
+        "throughput": { "average": 28.4, "min": 12.0, "max": 41.0 },
+        "firstbyte_time": { "average": 610.0, "min": 120.0, "max": 1220.0 }
+      }
+    ],
+    "info": { "period": 1 }
+  }
+}"#;
+
+const BOTTOM_N_JSON: &str = r#"{
+  "code": 0,
+  "message": "success",
+  "data": {
+    "report": [
+      {
+        "monitor_id": "mon-101",
+        "monitor_name": "Production Web Storefront",
+        "responsetime": { "average": 92.0, "min": 45.0, "max": 210.0 },
+        "throughput": { "average": 95.0, "min": 60.0, "max": 130.0 },
+        "firstbyte_time": { "average": 54.0, "min": 28.0, "max": 140.0 }
+      }
+    ],
+    "info": { "period": 1 }
+  }
+}"#;
+
+const TREND_JSON: &str = r#"{
+  "code": 0,
+  "message": "success",
+  "data": {
+    "trend": [
+      {
+        "year": 2099,
+        "month": 11,
+        "alarm_count": 1,
+        "down_count": 0,
+        "attribute_value": 410.0,
+        "availability_percentage": 99.98
+      },
+      {
+        "year": 2099,
+        "month": 12,
+        "alarm_count": 4,
+        "down_count": 2,
+        "attribute_value": 2450.0,
+        "availability_percentage": 98.45
+      }
+    ],
+    "info": {
+      "resource_name": "Payments Gateway API",
+      "attribute_name": "Response Time",
+      "unit": "ms"
+    }
+  }
+}"#;
+
+const BUSY_HOURS_JSON: &str = r#"{
+  "code": 0,
+  "message": "success",
+  "data": {
+    "busy_hours": [
+      { "period": 0, "value": 185.0 },
+      { "period": 9, "value": 740.0 },
+      { "period": 14, "value": 1420.0 },
+      { "period": 18, "value": 620.0 }
+    ],
+    "info": {
+      "segment_type": 1,
+      "segment_type_name": "Hour of Day",
+      "unit": "ms"
+    }
+  }
+}"#;
+
+const SLA_SETTINGS_JSON: &str = r#"{
+  "code": 0,
+  "message": "success",
+  "data": [
+    {
+      "sla_id": "sla-999",
+      "sla_name": "Tier-1 Production SLA",
+      "availability_sla": 99.9,
+      "response_time_sla": 1000.0
+    }
+  ]
+}"#;
+
+const SLA_EXEC_SUMMARY_JSON: &str = r#"{
+  "code": 0,
+  "message": "success",
+  "data": {
+    "summary": {
+      "best_response_time": { "time": 92.0 }
+    },
+    "sla_details": [
+      {
+        "id": "mon-101",
+        "name": "Production Web Storefront",
+        "availability": { "availability": "99.98", "status": "met" },
+        "response_time": { "average": 92.0 }
+      },
+      {
+        "id": "mon-103",
+        "name": "Payments Gateway API",
+        "availability": { "availability": "98.45", "status": "failed" },
+        "response_time": { "average": 2450.0 }
+      }
+    ],
+    "info": {
+      "resource_name": "Production Web",
+      "period_name": "Last 7 days"
+    }
+  }
+}"#;
+
+const MONITORS_STATUS_COUNT_JSON: &str = r#"{
+  "code": 0,
+  "message": "success",
+  "data": {
+    "down": { "count": 2 },
+    "critical": { "count": 1 },
+    "trouble": { "count": 1 },
+    "up": { "count": 7 },
+    "suspended": { "count": 0 },
+    "maintenance": { "count": 1 },
+    "discovery": { "count": 0 },
+    "configuration_error": { "count": 0 },
+    "total": { "count": 12 }
+  }
+}"#;
+
+const MONITOR_TYPES_STATUS_COUNT_JSON: &str = r#"{
+  "code": 0,
+  "message": "success",
+  "data": [
+    {
+      "monitor_type": "URL",
+      "monitor_type_name": "Website",
+      "up": { "count": 3 },
+      "down": { "count": 1 },
+      "trouble": { "count": 0 },
+      "critical": { "count": 0 },
+      "maintenance": { "count": 0 },
+      "suspended": { "count": 0 },
+      "configuration_error": { "count": 0 },
+      "total": { "count": 4 }
+    },
+    {
+      "monitor_type": "RESTAPI",
+      "monitor_type_name": "REST API",
+      "up": { "count": 2 },
+      "down": { "count": 1 },
+      "trouble": { "count": 1 },
+      "critical": { "count": 0 },
+      "maintenance": { "count": 0 },
+      "suspended": { "count": 0 },
+      "configuration_error": { "count": 0 },
+      "total": { "count": 4 }
+    }
+  ]
+}"#;
+
+const STATUS_DASHBOARDS_JSON: &str = r#"{
+  "code": 0,
+  "message": "success",
+  "data": [
+    {
+      "status_viewid": "sp-101",
+      "display_name": "External Customer Status",
+      "status_page_type": 1
+    }
+  ]
+}"#;
+
+const DASHBOARD_VIEWS_JSON: &str = r#"{
+  "code": 0,
+  "message": "success",
+  "data": [
+    {
+      "dashboard_viewid": "dv-101",
+      "display_name": "NOC Primary Overview",
+      "permalink": "https://status.example.com/dv/noc"
+    }
+  ]
+}"#;
+
+const TAGS_JSON: &str = r##"{
+  "code": 0,
+  "message": "success",
+  "data": [
+    {
+      "tag_id": "tag-prod",
+      "tag_name": "env",
+      "tag_value": "production",
+      "tag_type": 1,
+      "tag_color": "#0ea5e9"
+    }
+  ]
+}"##;
+
+const RULES_JSON: &str = r#"{
+  "code": 0,
+  "message": "success",
+  "data": [
+    {
+      "rule_id": "rule-1",
+      "rule_name": "Auto-attach Tier-1 Thresholds on RESTAPI",
+      "description": "Applies Tier-1 threshold profile to new production RESTAPI monitors"
+    }
+  ]
+}"#;
+
+const USERS_JSON: &str = r#"{
+  "code": 0,
+  "message": "success",
+  "data": [
+    {
+      "zuid": "100001",
+      "user_id": "100001",
+      "display_name": "sre-admin",
+      "email_address": "sre-admin@example.com",
+      "user_role": 1,
+      "org_role": 2,
+      "is_account_contact": true,
+      "last_login_time": "2099-12-15T06:00:00Z"
+    }
+  ]
+}"#;
+
+const IT_AUTOMATION_LOG_REPORT_JSON: &str = r#"{
+  "code": 0,
+  "message": "success",
+  "data": [
+    {
+      "action_id": "act-202",
+      "action_name": "Systemd App Service Auto-Restart",
+      "action_type": "Server Script",
+      "action_status": "Success",
+      "action_reason": "Triggered on Critical threshold breach",
+      "incident_reason": "CPU > 95%",
+      "executed_time": "2099-12-15T08:20:00Z",
+      "monitor_name": "App Server Worker 02"
+    }
+  ]
 }"#;

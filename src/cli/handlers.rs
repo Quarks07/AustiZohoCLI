@@ -5,19 +5,24 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 
 use crate::api::{
-    AvailabilityReportRow, AvailabilitySortField, DashboardGroupSummary, DashboardSortField,
-    EventFilter, EventRecord, EventSortField, MonitorFilter, MonitorGroupRecord, MonitorRecord,
-    MonitorSortField, MonitorStatus, OutageRecord, PerformanceReportRow, PollLogRecord,
-    ReportPeriod, Site24x7Client, Site24x7Service, SortOrder, SummaryReport,
+    AnomalyItemRecord, AnomalySettingRecord, AvailabilityReportRow, AvailabilitySortField,
+    BrandReputationItemRecord, ConfigRuleRecord, DashboardGroupSummary, DashboardSortField,
+    DashboardViewRecord, DefacementItemRecord, EventFilter, EventRecord, EventSortField,
+    ItAutomationLogRecord, MonitorFilter, MonitorGroupRecord, MonitorRecord, MonitorSortField,
+    MonitorStatus, OutageRecord, PerformanceReportRow, PollLogRecord, RankedPerformanceItem,
+    ReportPeriod, Site24x7Client, Site24x7Service, SortOrder, SslCertSecurityRecord,
+    StatusDashboardRecord, SummaryReport, TagRecord, UserRecord,
 };
 use crate::auth::{AuthManager, AuthStatus};
 use crate::config::{AppConfig, DataCenter};
 use crate::error::AppError;
 
 use super::args::{
-    AuthArgs, AuthCommands, Cli, DashboardArgs, DashboardCommands, EventsArgs, EventsCommands,
-    LoginArgs, MonitorsArgs, MonitorsCommands, OutputFormat, RcaArgs, RcaAutomationCommands,
-    RcaCommands, ReportsArgs, ReportsCommands, StatusArgs,
+    AnomaliesArgs, AnomaliesCommands, AuthArgs, AuthCommands, Cli, DashboardArgs,
+    DashboardCommands, EventsArgs, EventsCommands, LoginArgs, McpArgs, MonitorsArgs,
+    MonitorsCommands, OrgArgs, OrgCommands, OutputFormat, ProblemsArgs, ProblemsCommands, RcaArgs,
+    RcaAutomationCommands, RcaCommands, ReportsArgs, ReportsCommands, SecurityArgs,
+    SecurityCommands, StatusArgs,
 };
 use super::format::{
     print_activity_attribution_report, print_alerting_audit_report, print_dashboard_overview,
@@ -25,6 +30,13 @@ use super::format::{
     print_it_automation_audit_report, print_maintenance_audit_report, print_monitor_detail,
     print_outage_pattern_analysis, print_paginated, print_rows, resolve_columns, write_json_stdout,
     write_stdout_line,
+};
+use super::phase1_format::{
+    print_anomaly_count, print_anomaly_list, print_brand_reputation_report,
+    print_busy_hours_report, print_defacement_report, print_fleet_counts, print_native_monitor_rca,
+    print_org_context, print_problem_detail, print_problems_list, print_ranked_report,
+    print_rbl_report, print_security_posture, print_sla_composite, print_ssl_report,
+    print_trend_report,
 };
 
 /// Constructs a `Site24x7Service` wired for either `--mock` offline fixtures or Live OAuth.
@@ -50,9 +62,10 @@ pub fn build_service(
 }
 
 /// Launches the stdio MCP server (strictly non-interactive auth in live mode).
-pub async fn handle_mcp(cli: &Cli, config: &AppConfig) -> Result<(), AppError> {
+pub async fn handle_mcp(cli: &Cli, config: &AppConfig, mcp_args: &McpArgs) -> Result<(), AppError> {
     let service = build_service(cli, config, false)?;
-    crate::mcp::run_stdio_server(service).await
+    let modules = parse_csv_strings(Some(&mcp_args.modules));
+    crate::mcp::run_stdio_server(service, &modules).await
 }
 
 // ---------------------------------------------------------------------------
@@ -740,6 +753,49 @@ pub async fn handle_reports(
                 .await?;
             print_rows(&logs, cli.format, cols.as_deref())
         }
+        ReportsCommands::TopN(args) => {
+            resolve_columns::<RankedPerformanceItem>(cols.as_deref())?;
+            let period = ReportPeriod::from_str(&args.period)?;
+            let report = service
+                .get_top_n_report(&args.monitor_type, Some(period), args.limit)
+                .await?;
+            print_ranked_report(&report, cli.format, cols.as_deref())
+        }
+        ReportsCommands::BottomN(args) => {
+            resolve_columns::<RankedPerformanceItem>(cols.as_deref())?;
+            let period = ReportPeriod::from_str(&args.period)?;
+            let report = service
+                .get_bottom_n_report(
+                    &args.monitor_type,
+                    Some(period),
+                    args.limit,
+                    args.group.as_deref(),
+                )
+                .await?;
+            print_ranked_report(&report, cli.format, cols.as_deref())
+        }
+        ReportsCommands::Trend(args) => {
+            let report = service.get_trend_report(&args.monitor).await?;
+            print_trend_report(&report, cli.format)
+        }
+        ReportsCommands::BusyHours(args) => {
+            let period = ReportPeriod::from_str(&args.period)?;
+            let report = service
+                .get_busy_hours_report(&args.monitor, Some(period), Some(args.segment_type))
+                .await?;
+            print_busy_hours_report(&report, cli.format)
+        }
+        ReportsCommands::Sla(args) => {
+            let period = ReportPeriod::from_str(&args.period)?;
+            let report = service
+                .get_sla_executive_report(args.group.as_deref(), Some(period))
+                .await?;
+            print_sla_composite(&report, cli.format)
+        }
+        ReportsCommands::FleetCounts => {
+            let report = service.get_fleet_status_counts().await?;
+            print_fleet_counts(&report, cli.format)
+        }
     }
 }
 
@@ -797,6 +853,14 @@ pub async fn handle_rca(
                     .await?;
                 print_it_automation_audit_report(&report, cli.format)
             }
+            RcaAutomationCommands::Logs(args) => {
+                let cols = cli.parsed_columns();
+                resolve_columns::<ItAutomationLogRecord>(cols.as_deref())?;
+                let logs = service
+                    .get_it_automation_logs(args.date.as_deref(), args.monitor.as_deref())
+                    .await?;
+                print_rows(&logs, cli.format, cols.as_deref())
+            }
             RcaAutomationCommands::Apply(args) => {
                 let dest_ids = parse_csv_strings(Some(&args.monitors));
                 let cfg_val: Option<serde_json::Value> = match args.config.as_deref() {
@@ -836,6 +900,12 @@ pub async fn handle_rca(
                 print_it_automation_apply_result(&res, cli.format)
             }
         },
+        RcaCommands::Native(args) => {
+            let report = service
+                .get_native_monitor_rca(&args.monitor, args.downtime.as_deref(), args.raw)
+                .await?;
+            print_native_monitor_rca(&report, cli.format)
+        }
         RcaCommands::Full(args) => {
             let report = service
                 .run_full_rca(
@@ -846,6 +916,137 @@ pub async fn handle_rca(
                 )
                 .await?;
             print_full_rca_report(&report, cli.format)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// problems / anomalies / security / org handlers
+// ---------------------------------------------------------------------------
+
+pub async fn handle_problems(
+    cli: &Cli,
+    service: &Site24x7Service,
+    problems: &ProblemsArgs,
+) -> Result<(), AppError> {
+    match &problems.command {
+        ProblemsCommands::List(args) => {
+            let period = ReportPeriod::from_str(&args.period)?;
+            let report = service.get_problems(Some(period)).await?;
+            print_problems_list(&report, cli.format)
+        }
+        ProblemsCommands::Get(args) => {
+            let detail = service.get_problem_detail(&args.id).await?;
+            print_problem_detail(&detail, cli.format)
+        }
+    }
+}
+
+pub async fn handle_anomalies(
+    cli: &Cli,
+    service: &Site24x7Service,
+    anomalies: &AnomaliesArgs,
+) -> Result<(), AppError> {
+    let cols = cli.parsed_columns();
+    match &anomalies.command {
+        AnomaliesCommands::List(args) => {
+            resolve_columns::<AnomalyItemRecord>(cols.as_deref())?;
+            let period = ReportPeriod::from_str(&args.period)?;
+            let report = service.get_anomaly_report(Some(period)).await?;
+            print_anomaly_list(&report, cli.format, cols.as_deref())
+        }
+        AnomaliesCommands::Count(args) => {
+            let period = ReportPeriod::from_str(&args.period)?;
+            let counts = service.get_anomaly_count(Some(period)).await?;
+            print_anomaly_count(&counts, cli.format)
+        }
+        AnomaliesCommands::Settings => {
+            resolve_columns::<AnomalySettingRecord>(cols.as_deref())?;
+            let settings = service.get_anomaly_settings().await?;
+            print_rows(&settings, cli.format, cols.as_deref())
+        }
+    }
+}
+
+pub async fn handle_security(
+    cli: &Cli,
+    service: &Site24x7Service,
+    security: &SecurityArgs,
+) -> Result<(), AppError> {
+    let cols = cli.parsed_columns();
+    match &security.command {
+        SecurityCommands::Posture(args) => {
+            let report = service.get_security_posture(args.days_to_expiry).await?;
+            print_security_posture(&report, cli.format)
+        }
+        SecurityCommands::Ssl(args) => {
+            resolve_columns::<SslCertSecurityRecord>(cols.as_deref())?;
+            let report = service.get_ssl_cert_report(args.days_to_expiry).await?;
+            print_ssl_report(&report, cli.format, cols.as_deref())
+        }
+        SecurityCommands::Defacement => {
+            resolve_columns::<DefacementItemRecord>(cols.as_deref())?;
+            let report = service.get_website_defacement_report().await?;
+            print_defacement_report(&report, cli.format, cols.as_deref())
+        }
+        SecurityCommands::Rbl => {
+            let report = service.get_rbl_report().await?;
+            print_rbl_report(&report, cli.format)
+        }
+        SecurityCommands::Brand => {
+            resolve_columns::<BrandReputationItemRecord>(cols.as_deref())?;
+            let report = service.get_brand_reputation_report().await?;
+            print_brand_reputation_report(&report, cli.format, cols.as_deref())
+        }
+    }
+}
+
+pub async fn handle_org(
+    cli: &Cli,
+    service: &Site24x7Service,
+    org: &OrgArgs,
+) -> Result<(), AppError> {
+    let cols = cli.parsed_columns();
+    match &org.command {
+        OrgCommands::Tags => {
+            resolve_columns::<TagRecord>(cols.as_deref())?;
+            let tags = service.get_tags().await?;
+            print_rows(&tags, cli.format, cols.as_deref())
+        }
+        OrgCommands::Rules => {
+            resolve_columns::<ConfigRuleRecord>(cols.as_deref())?;
+            let rules = service.get_rules().await?;
+            print_rows(&rules, cli.format, cols.as_deref())
+        }
+        OrgCommands::Users => {
+            resolve_columns::<UserRecord>(cols.as_deref())?;
+            let users = service.get_users().await?;
+            print_rows(&users, cli.format, cols.as_deref())
+        }
+        OrgCommands::Dashboards => {
+            let (status_pages, views) = tokio::join!(
+                service.get_status_dashboards(),
+                service.get_dashboard_views()
+            );
+            let status_pages = status_pages?;
+            let views = views?;
+            if cli.format == OutputFormat::Json {
+                write_json_stdout(&serde_json::json!({
+                    "status_dashboards": status_pages,
+                    "dashboard_views": views,
+                }))
+            } else {
+                write_stdout_line("Status Dashboards:")?;
+                print_rows::<StatusDashboardRecord>(&status_pages, cli.format, cols.as_deref())?;
+                write_stdout_line("Custom Dashboard Views:")?;
+                print_rows::<DashboardViewRecord>(&views, cli.format, cols.as_deref())
+            }
+        }
+        OrgCommands::Context(args) => {
+            let report = service
+                .get_org_context(args.date.as_deref(), args.monitor.as_deref())
+                .await?;
+            print_org_context(&report, cli.format)
         }
     }
 }

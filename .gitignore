@@ -9,3 +9,4 @@ tokens.json
 *.swp
 *.swo
 site_*.json
+.tmp-specs/

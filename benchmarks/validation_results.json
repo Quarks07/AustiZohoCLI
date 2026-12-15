@@ -1,14 +1,14 @@
 {
-  "generated_at": "2026-12-15T10:16:00.527546+00:00",
+  "generated_at": "2026-12-15T11:46:08.742304+00:00",
   "s247_bin": "/Users/austincelestia/.cargo/bin/s247",
   "zoho_cross_check_enabled": false,
-  "mcp_tools_verified": 21,
-  "mcp_tools_passed": 21,
-  "mcp_prompts_ok": 26,
-  "mcp_prompts_total": 26,
+  "mcp_tools_verified": 27,
+  "mcp_tools_passed": 27,
+  "mcp_prompts_ok": 32,
+  "mcp_prompts_total": 32,
   "summary": {
-    "total": 36,
-    "passed": 36,
+    "total": 42,
+    "passed": 42,
     "failed": 0
   },
   "parity_rows": [
@@ -20,8 +20,8 @@
     },
     {
       "check": "Latency Percentiles (n=46)",
-      "s247_val": "p50=44.0, p95=3884.0, p99=5613.15, mean=628.61",
-      "reference_val": "Python min=3.0, p50=44.0, p95=3884.0, p99=5613.15, mean=628.61",
+      "s247_val": "p50=44.0, p95=1870.5, p99=3868.15, mean=348.39",
+      "reference_val": "Python min=3.0, p50=44.0, p95=1870.5, p99=3868.15, mean=348.39",
       "match": true
     },
     {
@@ -46,150 +46,186 @@
     },
     {
       "pillar": "Pillar 1: Protocol & Schema",
-      "name": "tools/list schema completeness (21 tools)",
+      "name": "tools/list schema completeness (27 tools)",
       "status": "PASS",
-      "details": "count=21 unique=21 errors=none"
+      "details": "count=27 unique=27 errors=none"
     },
     {
       "pillar": "Pillar 1: Protocol & Schema",
-      "name": "Strict MCP annotations audit (20 RO + 1 destructive)",
+      "name": "Strict MCP annotations audit (26 RO + 1 destructive)",
       "status": "PASS",
-      "details": "errors=all 20 read/preview + 1 mutating annotations compliant"
+      "details": "errors=all 26 read/preview + 1 mutating annotations compliant"
     },
     {
       "pillar": "Pillar 1: Protocol & Schema",
-      "name": "All 26 prompts/list + prompts/get validation",
+      "name": "All 32 prompts/list + prompts/get validation",
       "status": "PASS",
-      "details": "ok=26/26 errors=none"
+      "details": "ok=32/32 errors=none"
     },
     {
       "pillar": "Pillar 1: Protocol & Schema",
       "name": "Unknown tool + invalid arg type protocol recovery",
       "status": "PASS",
-      "details": "clean JSON-RPC errors returned; persistent session remained healthy (21 tools)"
+      "details": "clean JSON-RPC errors returned; persistent session remained healthy (27 tools)"
     },
     {
-      "pillar": "Pillar 2: Live MCP Tools (21/21)",
+      "pillar": "Pillar 2: Live MCP Tools (27/27)",
       "name": "Tool `list_monitors`",
       "status": "PASS",
       "details": "valid JSON"
     },
     {
-      "pillar": "Pillar 2: Live MCP Tools (21/21)",
+      "pillar": "Pillar 2: Live MCP Tools (27/27)",
       "name": "Tool `get_monitor`",
       "status": "PASS",
       "details": "valid JSON"
     },
     {
-      "pillar": "Pillar 2: Live MCP Tools (21/21)",
+      "pillar": "Pillar 2: Live MCP Tools (27/27)",
       "name": "Tool `list_monitor_groups`",
       "status": "PASS",
       "details": "valid JSON"
     },
     {
-      "pillar": "Pillar 2: Live MCP Tools (21/21)",
+      "pillar": "Pillar 2: Live MCP Tools (27/27)",
       "name": "Tool `get_dashboard_overview`",
       "status": "PASS",
       "details": "valid JSON"
     },
     {
-      "pillar": "Pillar 2: Live MCP Tools (21/21)",
+      "pillar": "Pillar 2: Live MCP Tools (27/27)",
       "name": "Tool `list_events`",
       "status": "PASS",
       "details": "valid JSON"
     },
     {
-      "pillar": "Pillar 2: Live MCP Tools (21/21)",
+      "pillar": "Pillar 2: Live MCP Tools (27/27)",
       "name": "Tool `get_availability_report`",
       "status": "PASS",
       "details": "valid JSON"
     },
     {
-      "pillar": "Pillar 2: Live MCP Tools (21/21)",
+      "pillar": "Pillar 2: Live MCP Tools (27/27)",
       "name": "Tool `get_performance_report`",
       "status": "PASS",
       "details": "valid JSON"
     },
     {
-      "pillar": "Pillar 2: Live MCP Tools (21/21)",
+      "pillar": "Pillar 2: Live MCP Tools (27/27)",
       "name": "Tool `get_summary_report`",
       "status": "PASS",
       "details": "valid JSON"
     },
     {
-      "pillar": "Pillar 2: Live MCP Tools (21/21)",
+      "pillar": "Pillar 2: Live MCP Tools (27/27)",
       "name": "Tool `get_outages_report`",
       "status": "PASS",
       "details": "valid JSON"
     },
     {
-      "pillar": "Pillar 2: Live MCP Tools (21/21)",
+      "pillar": "Pillar 2: Live MCP Tools (27/27)",
       "name": "Tool `get_poll_logs`",
       "status": "PASS",
       "details": "valid JSON"
     },
     {
-      "pillar": "Pillar 2: Live MCP Tools (21/21)",
+      "pillar": "Pillar 2: Live MCP Tools (27/27)",
       "name": "Tool `get_triage_snapshot`",
       "status": "PASS",
       "details": "valid JSON"
     },
     {
-      "pillar": "Pillar 2: Live MCP Tools (21/21)",
+      "pillar": "Pillar 2: Live MCP Tools (27/27)",
       "name": "Tool `get_monitor_timeline`",
       "status": "PASS",
       "details": "valid JSON"
     },
     {
-      "pillar": "Pillar 2: Live MCP Tools (21/21)",
+      "pillar": "Pillar 2: Live MCP Tools (27/27)",
       "name": "Tool `analyze_outage_patterns`",
       "status": "PASS",
       "details": "valid JSON"
     },
     {
-      "pillar": "Pillar 2: Live MCP Tools (21/21)",
+      "pillar": "Pillar 2: Live MCP Tools (27/27)",
       "name": "Tool `audit_alerting_config`",
       "status": "PASS",
       "details": "valid JSON"
     },
     {
-      "pillar": "Pillar 2: Live MCP Tools (21/21)",
+      "pillar": "Pillar 2: Live MCP Tools (27/27)",
       "name": "Tool `audit_maintenance`",
       "status": "PASS",
       "details": "valid JSON"
     },
     {
-      "pillar": "Pillar 2: Live MCP Tools (21/21)",
+      "pillar": "Pillar 2: Live MCP Tools (27/27)",
       "name": "Tool `get_dependency_impact`",
       "status": "PASS",
       "details": "valid JSON"
     },
     {
-      "pillar": "Pillar 2: Live MCP Tools (21/21)",
+      "pillar": "Pillar 2: Live MCP Tools (27/27)",
       "name": "Tool `analyze_activity_changes`",
       "status": "PASS",
       "details": "valid JSON"
     },
     {
-      "pillar": "Pillar 2: Live MCP Tools (21/21)",
+      "pillar": "Pillar 2: Live MCP Tools (27/27)",
       "name": "Tool `audit_it_automations`",
       "status": "PASS",
       "details": "valid JSON"
     },
     {
-      "pillar": "Pillar 2: Live MCP Tools (21/21)",
+      "pillar": "Pillar 2: Live MCP Tools (27/27)",
       "name": "Tool `preview_it_automation`",
       "status": "PASS",
       "details": "executed=false, 2 planned"
     },
     {
-      "pillar": "Pillar 2: Live MCP Tools (21/21)",
+      "pillar": "Pillar 2: Live MCP Tools (27/27)",
       "name": "Tool `run_full_rca`",
       "status": "PASS",
       "details": "valid JSON"
     },
     {
-      "pillar": "Pillar 2: Live MCP Tools (21/21)",
+      "pillar": "Pillar 2: Live MCP Tools (27/27)",
+      "name": "Tool `inspect_problems`",
+      "status": "PASS",
+      "details": "valid JSON"
+    },
+    {
+      "pillar": "Pillar 2: Live MCP Tools (27/27)",
+      "name": "Tool `get_anomaly_insights`",
+      "status": "PASS",
+      "details": "valid JSON"
+    },
+    {
+      "pillar": "Pillar 2: Live MCP Tools (27/27)",
+      "name": "Tool `get_security_posture`",
+      "status": "PASS",
+      "details": "valid JSON"
+    },
+    {
+      "pillar": "Pillar 2: Live MCP Tools (27/27)",
+      "name": "Tool `get_performance_rankings`",
+      "status": "PASS",
+      "details": "valid JSON"
+    },
+    {
+      "pillar": "Pillar 2: Live MCP Tools (27/27)",
+      "name": "Tool `get_sla_executive_report`",
+      "status": "PASS",
+      "details": "valid JSON"
+    },
+    {
+      "pillar": "Pillar 2: Live MCP Tools (27/27)",
+      "name": "Tool `get_org_context`",
+      "status": "PASS",
+      "details": "valid JSON"
+    },
+    {
+      "pillar": "Pillar 2: Live MCP Tools (27/27)",
       "name": "Tool `apply_it_automation` 3-step safety guardrail (0 writes)",
       "status": "PASS",
       "details": "default_executed=False adv_executed=False unchanged_automations=True"
@@ -204,7 +240,7 @@
       "pillar": "Pillar 3: Data Accuracy Parity",
       "name": "Response-time min/p50/p95/p99/mean independent math audit",
       "status": "PASS",
-      "details": "s247=(44.0/3884.0/5613.15) vs python=(44.0/3884.0/5613.15) tol<=0.5ms"
+      "details": "s247=(44.0/1870.5/3868.15) vs python=(44.0/1870.5/3868.15) tol<=0.5ms"
     },
     {
       "pillar": "Pillar 3: Data Accuracy Parity",
@@ -220,9 +256,9 @@
     },
     {
       "pillar": "Pillar 4: CLI Contract & Edge Cases",
-      "name": "JSON stdout cleanliness (zero ANSI/logs across 6 live commands)",
+      "name": "JSON stdout cleanliness (zero ANSI/logs across 11 live commands)",
       "status": "PASS",
-      "details": "errors=6/6 strict valid JSON"
+      "details": "errors=11/11 strict valid JSON"
     },
     {
       "pillar": "Pillar 4: CLI Contract & Edge Cases",
@@ -238,15 +274,15 @@
     },
     {
       "pillar": "Pillar 4: CLI Contract & Edge Cases",
-      "name": "Adversarial edge-case inputs (7 cases, non-zero exit, 0 panics)",
+      "name": "Adversarial edge-case inputs (8 cases, non-zero exit, 0 panics)",
       "status": "PASS",
-      "details": "errors=7/7 clean non-zero exits with 0 panics"
+      "details": "errors=8/8 clean non-zero exits with 0 panics"
     },
     {
       "pillar": "Pillar 4: CLI Contract & Edge Cases",
-      "name": "Offline --mock mode suite across 5 domains",
+      "name": "Offline --mock mode suite across 9 domains",
       "status": "PASS",
-      "details": "errors=5/5 mock JSON passes"
+      "details": "errors=9/9 mock JSON passes"
     },
     {
       "pillar": "Pillar 5: Security & Hygiene",

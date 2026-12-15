@@ -15,13 +15,17 @@ pub use server::Site24x7McpServer;
 /// Launches the Site24x7 MCP server on `stdin`/`stdout` until client disconnect (EOF).
 ///
 /// All diagnostics and lifecycle logs go strictly to `stderr` via `tracing`.
-pub async fn run_stdio_server(service: Site24x7Service) -> Result<(), AppError> {
+pub async fn run_stdio_server(
+    service: Site24x7Service,
+    modules: &[String],
+) -> Result<(), AppError> {
     tracing::info!(
         mock = service.client().is_mock(),
+        modules = ?modules,
         "Starting s247 MCP stdio server"
     );
 
-    let server = Site24x7McpServer::new(Arc::new(service));
+    let server = Site24x7McpServer::with_modules(Arc::new(service), modules);
     let running = server.serve(stdio()).await.map_err(|err| {
         AppError::Other(anyhow::anyhow!(
             "MCP stdio server initialization failed: {err}"
@@ -55,8 +59,10 @@ mod tests {
     use super::params::{
         AnalyzeActivityChangesParams, AnalyzeOutagePatternsParams, ApplyItAutomationParams,
         AuditAlertingConfigParams, AuditItAutomationsParams, AuditMaintenanceParams,
-        AvailabilityReportParams, DashboardOverviewParams, GetDependencyImpactParams,
-        GetMonitorParams, ListEventsParams, ListMonitorsParams, MonitorTimelineParams,
+        AvailabilityReportParams, DashboardOverviewParams, GetAnomalyInsightsParams,
+        GetDependencyImpactParams, GetMonitorParams, GetOrgContextParams,
+        GetPerformanceRankingsParams, GetSecurityPostureParams, GetSlaExecutiveReportParams,
+        InspectProblemsParams, ListEventsParams, ListMonitorsParams, MonitorTimelineParams,
         OutagesReportParams, PerformanceReportParams, PollLogsParams, PreviewItAutomationParams,
         RunFullRcaParams, SummaryReportParams, TriageSnapshotParams,
     };
@@ -98,10 +104,10 @@ mod tests {
     }
 
     #[test]
-    fn all_twenty_one_tools_register_with_valid_schemas_and_server_info() {
+    fn all_twenty_seven_tools_register_with_valid_schemas_and_server_info() {
         let server = mock_mcp_server();
         let tools = server.registered_tools();
-        assert_eq!(tools.len(), 21);
+        assert_eq!(tools.len(), 27);
 
         let names: HashSet<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
         let expected = [
@@ -126,6 +132,12 @@ mod tests {
             "preview_it_automation",
             "apply_it_automation",
             "run_full_rca",
+            "inspect_problems",
+            "get_anomaly_insights",
+            "get_security_posture",
+            "get_performance_rankings",
+            "get_sla_executive_report",
+            "get_org_context",
         ];
         for name in expected {
             assert!(names.contains(name), "missing tool {name}");
@@ -214,7 +226,7 @@ mod tests {
         assert!(info.instructions.is_some());
 
         let prompts = server.registered_prompts();
-        assert_eq!(prompts.len(), 26);
+        assert_eq!(prompts.len(), 32);
         let prompt_names: HashSet<&str> = prompts.iter().map(|p| p.name.as_str()).collect();
         let expected_prompts = [
             "overview",
@@ -232,9 +244,15 @@ mod tests {
             "timeline",
             "availability",
             "sla",
+            "sla-exec",
             "performance",
+            "rankings",
             "summary",
             "logs",
+            "problems",
+            "anomalies",
+            "security",
+            "org",
             "outage-patterns",
             "alert-audit",
             "maint-audit",
@@ -247,6 +265,23 @@ mod tests {
         for pname in expected_prompts {
             assert!(prompt_names.contains(pname), "missing prompt {pname}");
         }
+    }
+
+    #[test]
+    fn mcp_modules_filter_dynamically_gates_tools() {
+        let svc = Arc::new(Site24x7Service::new(Site24x7Client::mock()));
+        let filtered =
+            Site24x7McpServer::with_modules(svc, &["core".to_string(), "security".to_string()]);
+        let names: HashSet<String> = filtered
+            .registered_tools()
+            .into_iter()
+            .map(|t| t.name.into_owned())
+            .collect();
+        assert_eq!(names.len(), 8);
+        assert!(names.contains("list_monitors"));
+        assert!(names.contains("get_security_posture"));
+        assert!(!names.contains("run_full_rca"));
+        assert!(!names.contains("get_org_context"));
     }
 
     #[tokio::test]
@@ -542,6 +577,61 @@ mod tests {
             serde_json::from_str(&extract_text(&full_rca)).expect("full rca json");
         assert_eq!(full_json["monitor"]["monitor_id"], "mon-103");
         assert!(full_json["automation_audit"].is_object());
+
+        let probs = server
+            .inspect_problems(Parameters(InspectProblemsParams {
+                period: None,
+                problem_id: Some("prob-9001".into()),
+                monitor_id: Some("mon-103".into()),
+                downtime: None,
+            }))
+            .await
+            .expect("inspect_problems");
+        assert_ne!(probs.is_error, Some(true));
+
+        let anom = server
+            .get_anomaly_insights(Parameters(GetAnomalyInsightsParams { period: None }))
+            .await
+            .expect("get_anomaly_insights");
+        assert_ne!(anom.is_error, Some(true));
+
+        let sec = server
+            .get_security_posture(Parameters(GetSecurityPostureParams {
+                days_to_expiry: Some(30),
+            }))
+            .await
+            .expect("get_security_posture");
+        assert_ne!(sec.is_error, Some(true));
+
+        let rank = server
+            .get_performance_rankings(Parameters(GetPerformanceRankingsParams {
+                monitor_id: None,
+                monitor_type: Some("URL".into()),
+                period: None,
+                limit: Some(5),
+                segment_type: None,
+            }))
+            .await
+            .expect("get_performance_rankings");
+        assert_ne!(rank.is_error, Some(true));
+
+        let sla_exec = server
+            .get_sla_executive_report(Parameters(GetSlaExecutiveReportParams {
+                group_id: Some("grp_prod_web".into()),
+                period: None,
+            }))
+            .await
+            .expect("get_sla_executive_report");
+        assert_ne!(sla_exec.is_error, Some(true));
+
+        let org_ctx = server
+            .get_org_context(Parameters(GetOrgContextParams {
+                date: Some("2099-12-15".into()),
+                monitor_id: Some("mon-103".into()),
+            }))
+            .await
+            .expect("get_org_context");
+        assert_ne!(org_ctx.is_error, Some(true));
     }
 
     #[tokio::test]

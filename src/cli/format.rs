@@ -802,8 +802,17 @@ pub fn print_monitor_detail(
             table.add_row(vec!["Last Polled", &opt_str(&s.last_polled)]);
             table.add_row(vec!["Duration", &opt_str(&s.duration)]);
             table.add_row(vec!["Outage Reason", &opt_str(&s.outage_reason)]);
+            table.add_row(vec!["Notes Count", &detail.notes.len().to_string()]);
 
             write_stdout_line(&table.to_string())?;
+            if !detail.notes.is_empty() {
+                write_stdout_line("\nMonitor Notes:")?;
+                for n in &detail.notes {
+                    let who = n.user_name.as_deref().unwrap_or("-");
+                    let ts = n.updated_time.as_deref().unwrap_or("-");
+                    write_stdout_line(&format!("  - [{} | {}] {}", ts, who, n.note))?;
+                }
+            }
         }
     }
     Ok(())

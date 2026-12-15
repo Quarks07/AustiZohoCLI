@@ -217,16 +217,17 @@ impl Site24x7Service {
         if is_numeric_id(trimmed) {
             let mon_path = format!("/monitors/{trimmed}");
             let status_path = format!("/current_status/{trimmed}");
-            let (cfg_res, status_res) = tokio::join!(
+            let (cfg_res, status_res, notes) = tokio::join!(
                 self.client.get::<RawMonitorConfig>(&mon_path),
                 self.client.get::<RawCurrentStatusMonitor>(&status_path),
+                self.get_monitor_notes_or_empty(trimmed),
             );
             let raw_cfg = cfg_res?;
             match status_res {
                 Ok(raw_status) => {
                     let group_map = self.peek_cached_groups_map().await;
                     let summary = monitor_record_from_pair(raw_status, &raw_cfg, &group_map);
-                    return Ok(build_monitor_detail(summary, raw_cfg));
+                    return Ok(build_monitor_detail_with_notes(summary, raw_cfg, notes));
                 }
                 Err(AppError::ResourceNotFound(_)) => {
                     // Fallback for offline `--mock` / test routers that only serve `/current_status`.
@@ -234,11 +235,11 @@ impl Site24x7Service {
                         && let Some(summary) =
                             monitors.data.into_iter().find(|m| m.monitor_id == trimmed)
                     {
-                        return Ok(build_monitor_detail(summary, raw_cfg));
+                        return Ok(build_monitor_detail_with_notes(summary, raw_cfg, notes));
                     }
                     let group_map = self.peek_cached_groups_map().await;
                     let summary = monitor_record_from_config(&raw_cfg, &group_map);
-                    return Ok(build_monitor_detail(summary, raw_cfg));
+                    return Ok(build_monitor_detail_with_notes(summary, raw_cfg, notes));
                 }
                 Err(err) => return Err(err),
             }
@@ -255,12 +256,14 @@ impl Site24x7Service {
                 AppError::ResourceNotFound(format!("Monitor '{id_or_name}' not found"))
             })?;
 
-        let raw_cfg: RawMonitorConfig = self
-            .client
-            .get(&format!("/monitors/{}", summary.monitor_id))
-            .await?;
+        let detail_path = format!("/monitors/{}", summary.monitor_id);
+        let (raw_cfg_res, notes) = tokio::join!(
+            self.client.get::<RawMonitorConfig>(&detail_path),
+            self.get_monitor_notes_or_empty(&summary.monitor_id),
+        );
+        let raw_cfg = raw_cfg_res?;
 
-        Ok(build_monitor_detail(summary, raw_cfg))
+        Ok(build_monitor_detail_with_notes(summary, raw_cfg, notes))
     }
 
     /// Lists all monitor groups with live health breakdowns.
@@ -2417,7 +2420,15 @@ impl Site24x7Service {
     }
 }
 
-fn build_monitor_detail(mut summary: MonitorRecord, raw_cfg: RawMonitorConfig) -> MonitorDetail {
+fn build_monitor_detail(summary: MonitorRecord, raw_cfg: RawMonitorConfig) -> MonitorDetail {
+    build_monitor_detail_with_notes(summary, raw_cfg, Vec::new())
+}
+
+fn build_monitor_detail_with_notes(
+    mut summary: MonitorRecord,
+    raw_cfg: RawMonitorConfig,
+    notes: Vec<crate::api::phase1_models::MonitorNoteRecord>,
+) -> MonitorDetail {
     if summary.target.is_none() {
         summary.target = raw_cfg.resolve_target();
     }
@@ -2427,6 +2438,7 @@ fn build_monitor_detail(mut summary: MonitorRecord, raw_cfg: RawMonitorConfig) -
         poll_frequency_mins: raw_cfg.check_frequency,
         timeout_secs: raw_cfg.timeout,
         locations: raw_cfg.locations,
+        notes,
         raw_attributes,
     }
 }
