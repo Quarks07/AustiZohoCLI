@@ -544,10 +544,14 @@ pub fn print_native_monitor_rca(
         }
         OutputFormat::Table => {
             let mut t = new_table(&["FIELD", "VALUE"]);
-            t.add_row(vec![
-                "Monitor",
-                &format!("{} ({})", report.monitor_name, report.monitor_id),
-            ]);
+            let mon_display = if report.monitor_name.trim().is_empty()
+                || report.monitor_name.trim() == report.monitor_id.trim()
+            {
+                report.monitor_id.clone()
+            } else {
+                format!("{} ({})", report.monitor_name, report.monitor_id)
+            };
+            t.add_row(vec!["Monitor", &mon_display]);
             t.add_row(vec!["RCA Available", &report.available.to_string()]);
             t.add_row(vec![
                 "Outage ID",
@@ -918,21 +922,37 @@ pub fn print_sla_composite(
                     exec.group_id,
                     opt_ms(exec.best_response_time_ms)
                 ))?;
-                let mut t = new_table(&[
-                    "MONITOR ID",
-                    "NAME",
-                    "AVAILABILITY (%)",
-                    "RT (MS)",
-                    "STATUS",
-                ]);
+                let has_rt = exec.items.iter().any(|r| r.response_time_ms.is_some());
+                let has_status = exec.items.iter().any(|r| {
+                    r.availability_status
+                        .as_deref()
+                        .is_some_and(|s| !s.is_empty() && s != "-")
+                });
+                let mut headers = vec!["MONITOR ID", "NAME", "AVAILABILITY (%)"];
+                if has_rt {
+                    headers.push("RT (MS)");
+                }
+                if has_status {
+                    headers.push("STATUS");
+                }
+                let mut t = new_table(&headers);
                 for row in &exec.items {
-                    t.add_row(vec![
-                        row.monitor_id.as_str(),
-                        row.name.as_str(),
-                        &opt_num(row.availability_pct),
-                        &opt_ms(row.response_time_ms),
-                        row.availability_status.as_deref().unwrap_or("-"),
-                    ]);
+                    let mut cells = vec![
+                        row.monitor_id.clone(),
+                        row.name.clone(),
+                        opt_num(row.availability_pct),
+                    ];
+                    if has_rt {
+                        cells.push(opt_ms(row.response_time_ms));
+                    }
+                    if has_status {
+                        cells.push(
+                            row.availability_status
+                                .clone()
+                                .unwrap_or_else(|| "-".to_string()),
+                        );
+                    }
+                    t.add_row(cells);
                 }
                 write_stdout_line(&t.to_string())?;
             }
@@ -999,6 +1019,7 @@ pub fn print_fleet_counts(
                 "DOWN",
                 "TROUBLE",
                 "CRITICAL",
+                "CFG_ERR",
                 "SUSPENDED",
             ]);
             for row in &report.by_type {
@@ -1010,6 +1031,7 @@ pub fn print_fleet_counts(
                     row.down.to_string(),
                     row.trouble.to_string(),
                     row.critical.to_string(),
+                    row.configuration_error.to_string(),
                     row.suspended.to_string(),
                 ]);
             }

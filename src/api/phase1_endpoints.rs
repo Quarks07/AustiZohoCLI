@@ -524,13 +524,7 @@ impl Site24x7Service {
             .count();
         let weak_or_vulnerable_count = items
             .iter()
-            .filter(|i| {
-                i.vulnerabilities > 0
-                    || i.grade
-                        .as_deref()
-                        .is_some_and(|g| matches!(g, "C" | "D" | "F" | "T"))
-                    || i.status_label != "Up"
-            })
+            .filter(|i| i.vulnerabilities > 0 || is_weak_ssl_grade(i.grade.as_deref()))
             .count();
 
         Ok(SslSecurityReport {
@@ -992,13 +986,21 @@ impl Site24x7Service {
                     .or_else(|| row.availability.get("availability").and_then(value_to_f64))
                     .or_else(|| row.availability.get("percentage").and_then(value_to_f64));
                 let rt_ms = value_to_f64(&row.response_time)
+                    .or_else(|| {
+                        row.response_time
+                            .get("response_time")
+                            .and_then(value_to_f64)
+                    })
                     .or_else(|| row.response_time.get("average").and_then(value_to_f64))
                     .or_else(|| row.response_time.get("time").and_then(value_to_f64));
                 let avail_status = row
                     .availability
                     .get("status")
                     .or_else(|| row.availability.get("colour"))
+                    .or_else(|| row.response_time.get("status"))
                     .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && *s != "-")
                     .map(ToOwned::to_owned);
                 SlaMonitorRow {
                     monitor_id: row.id,
@@ -1475,4 +1477,12 @@ fn value_to_f64(v: &Value) -> Option<f64> {
 
 fn bucket_usize(v: Option<i64>) -> usize {
     v.and_then(|n| usize::try_from(n).ok()).unwrap_or(0)
+}
+
+fn is_weak_ssl_grade(grade: Option<&str>) -> bool {
+    let Some(raw) = grade.map(str::trim).filter(|g| !g.is_empty() && *g != "-") else {
+        return false;
+    };
+    let upper = raw.to_ascii_uppercase();
+    !matches!(upper.as_str(), "A+" | "A" | "A-")
 }

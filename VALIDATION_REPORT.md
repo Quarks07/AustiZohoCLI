@@ -1,6 +1,6 @@
 # `s247` End-to-End Validation Report
 
-> Generated cleanly at `2026-12-15T11:46:08.742304+00:00` against live `site24x7.in` and offline `--mock` fixtures. Zero OAuth tokens, client secrets, or raw `ZOHO_MCP_URL` endpoints are stored in this report.
+> Generated cleanly at `2026-12-15T11:55:56.406173+00:00` against live `site24x7.in` and offline `--mock` fixtures. Zero OAuth tokens, client secrets, or raw `ZOHO_MCP_URL` endpoints are stored in this report.
 
 ---
 
@@ -31,7 +31,7 @@
 | Check | `s247` Output | Reference (`Python / CLI / Zoho MCP`) | Parity |
 | --- | --- | --- | --- |
 | **Fleet Count & Status Parity** | total=56 (Up=54, ConfigErr=1, Down=0) | CLI=56, Triage=56; Zoho MCP not configured | **PASS** |
-| **Latency Percentiles (n=46)** | p50=44.0, p95=1870.5, p99=3868.15, mean=348.39 | Python min=3.0, p50=44.0, p95=1870.5, p99=3868.15, mean=348.39 | **PASS** |
+| **Latency Percentiles (n=46)** | p50=44.0, p95=1968.25, p99=4442.95, mean=409.7 | Python min=3.0, p50=44.0, p95=1968.25, p99=4442.95, mean=409.7 | **PASS** |
 | **Group SLA Compliance (77012000000004538, 7d @ 99.9%)** | avail=99.973%, breached=False, margin=0.073% | avail=99.973%, breached=False, margin=0.073% (independent formula check) | **PASS** |
 | **CLI vs. MCP JSON Parity (monitors + availability + full RCA)** | MCP monitors=56, SLA=99.973% | CLI monitors=56, SLA=99.973% | **PASS** |
 
@@ -74,7 +74,7 @@
 | **PASS** | Pillar 2: Live MCP Tools (27/27) | Tool `get_org_context` | valid JSON |
 | **PASS** | Pillar 2: Live MCP Tools (27/27) | Tool `apply_it_automation` 3-step safety guardrail (0 writes) | default_executed=False adv_executed=False unchanged_automations=True |
 | **PASS** | Pillar 3: Data Accuracy Parity | Fleet count & status breakdown parity | total=56, up=54, failing=2 (Zoho MCP not configured) |
-| **PASS** | Pillar 3: Data Accuracy Parity | Response-time min/p50/p95/p99/mean independent math audit | s247=(44.0/1870.5/3868.15) vs python=(44.0/1870.5/3868.15) tol<=0.5ms |
+| **PASS** | Pillar 3: Data Accuracy Parity | Response-time min/p50/p95/p99/mean independent math audit | s247=(44.0/1968.25/4442.95) vs python=(44.0/1968.25/4442.95) tol<=0.5ms |
 | **PASS** | Pillar 3: Data Accuracy Parity | Group SLA breach & margin deterministic math audit | avail=99.973% breached=False margin=0.073% (independent formula check) |
 | **PASS** | Pillar 3: Data Accuracy Parity | CLI vs. MCP exact output parity | list_monitors, group availability SLA, and run_full_rca match identically between CLI & MCP |
 | **PASS** | Pillar 4: CLI Contract & Edge Cases | JSON stdout cleanliness (zero ANSI/logs across 11 live commands) | errors=11/11 strict valid JSON |

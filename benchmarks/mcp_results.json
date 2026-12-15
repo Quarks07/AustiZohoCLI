@@ -1,0 +1,239 @@
+{
+  "generated_at": "2026-12-15T11:56:18.839366+00:00",
+  "runs": 5,
+  "targets": {
+    "monitor_id": "77012000000004049",
+    "rca_monitor_id": "77012000000004334",
+    "group_id": "77012000000004538"
+  },
+  "s247_bin": "/Users/austincelestia/.cargo/bin/s247",
+  "zoho_mcp_configured": false,
+  "zoho_mcp_endpoint": null,
+  "workloads": {
+    "B0_context_window_tax": {
+      "name": "B0 \u2014 Context Window Tax (tools/list)",
+      "s247": {
+        "tool_count": 27,
+        "raw_json_bytes": 26315,
+        "estimated_tokens": 6579,
+        "latency": {
+          "min_ms": 0.14,
+          "p50_ms": 0.18,
+          "p95_ms": 0.63,
+          "mean_ms": 0.28
+        }
+      },
+      "zoho_mcp": {
+        "status": "skipped",
+        "reason": "ZOHO_MCP_URL unset"
+      },
+      "comparison": {
+        "compared": false
+      }
+    },
+    "B1_fleet_health_triage": {
+      "name": "B1 \u2014 Fleet Health Triage",
+      "s247_cold": {
+        "tool": "get_triage_snapshot",
+        "llm_turns": 1,
+        "runs": 5,
+        "ok_runs": 5,
+        "cache_hits": 0,
+        "latency": {
+          "min_ms": 79.01,
+          "p50_ms": 89.54,
+          "p95_ms": 202.03,
+          "mean_ms": 116.49
+        },
+        "payload_bytes": 10264,
+        "estimated_tokens": 2566,
+        "errors": [],
+        "upstream_api_calls": 1
+      },
+      "s247_warm": {
+        "tool": "get_triage_snapshot",
+        "llm_turns": 1,
+        "runs": 5,
+        "ok_runs": 5,
+        "cache_hits": 5,
+        "latency": {
+          "min_ms": 83.33,
+          "p50_ms": 88.74,
+          "p95_ms": 91.71,
+          "mean_ms": 88.37
+        },
+        "payload_bytes": 10262,
+        "estimated_tokens": 2566,
+        "errors": [],
+        "upstream_api_calls": 0
+      },
+      "zoho_mcp": {
+        "status": "skipped"
+      },
+      "comparison_cold": {
+        "compared": false,
+        "reason": "skipped"
+      },
+      "comparison_warm": {
+        "compared": false,
+        "reason": "skipped"
+      }
+    },
+    "B2_warm_followup_cache": {
+      "name": "B2 \u2014 Warm Follow-Up Query (Cache & Quota)",
+      "s247_cold": {
+        "tool": "list_monitors",
+        "llm_turns": 1,
+        "runs": 5,
+        "ok_runs": 5,
+        "cache_hits": 0,
+        "latency": {
+          "min_ms": 67.04,
+          "p50_ms": 73.61,
+          "p95_ms": 80.46,
+          "mean_ms": 74.12
+        },
+        "payload_bytes": 9697,
+        "estimated_tokens": 2425,
+        "errors": [],
+        "upstream_api_calls": 1
+      },
+      "s247_warm": {
+        "tool": "list_monitors",
+        "llm_turns": 1,
+        "runs": 5,
+        "ok_runs": 5,
+        "cache_hits": 5,
+        "latency": {
+          "min_ms": 0.23,
+          "p50_ms": 0.25,
+          "p95_ms": 0.28,
+          "mean_ms": 0.25
+        },
+        "payload_bytes": 9696,
+        "estimated_tokens": 2424,
+        "errors": [],
+        "upstream_api_calls": 0
+      },
+      "zoho_mcp": {
+        "status": "skipped"
+      },
+      "comparison_cold": {
+        "compared": false,
+        "reason": "skipped"
+      },
+      "comparison_warm": {
+        "compared": false,
+        "reason": "skipped"
+      }
+    },
+    "B3_monitor_timeline": {
+      "name": "B3 \u2014 Monitor Investigation Timeline",
+      "s247": {
+        "tool": "get_monitor_timeline",
+        "llm_turns": 1,
+        "runs": 5,
+        "ok_runs": 5,
+        "cache_hits": 5,
+        "latency": {
+          "min_ms": 112.87,
+          "p50_ms": 119.6,
+          "p95_ms": 168.9,
+          "mean_ms": 129.46
+        },
+        "payload_bytes": 3831,
+        "estimated_tokens": 958,
+        "errors": [],
+        "upstream_api_calls": 4
+      },
+      "zoho_mcp": {
+        "status": "skipped"
+      },
+      "comparison": {
+        "compared": false,
+        "reason": "skipped"
+      }
+    },
+    "B4_group_sla_report": {
+      "name": "B4 \u2014 Group SLA Compliance Report",
+      "s247": {
+        "tool": "get_availability_report",
+        "llm_turns": 1,
+        "runs": 5,
+        "ok_runs": 5,
+        "cache_hits": 0,
+        "latency": {
+          "min_ms": 79.77,
+          "p50_ms": 86.44,
+          "p95_ms": 87.29,
+          "mean_ms": 84.76
+        },
+        "payload_bytes": 268,
+        "estimated_tokens": 67,
+        "errors": [],
+        "upstream_api_calls": 1
+      },
+      "zoho_mcp": {
+        "status": "skipped"
+      },
+      "comparison": {
+        "compared": false,
+        "reason": "skipped"
+      }
+    },
+    "B5_full_aiops_rca": {
+      "name": "B5 \u2014 Full 6-Subtask AIOps RCA",
+      "s247_cold": {
+        "tool": "run_full_rca",
+        "llm_turns": 1,
+        "runs": 5,
+        "ok_runs": 5,
+        "cache_hits": 0,
+        "latency": {
+          "min_ms": 300.59,
+          "p50_ms": 339.25,
+          "p95_ms": 355.11,
+          "mean_ms": 335.62
+        },
+        "payload_bytes": 6103,
+        "estimated_tokens": 1526,
+        "errors": []
+      },
+      "s247_warm": {
+        "tool": "run_full_rca",
+        "llm_turns": 1,
+        "runs": 5,
+        "ok_runs": 5,
+        "cache_hits": 5,
+        "latency": {
+          "min_ms": 220.15,
+          "p50_ms": 246.85,
+          "p95_ms": 294.55,
+          "mean_ms": 249.04
+        },
+        "payload_bytes": 6102,
+        "estimated_tokens": 1526,
+        "errors": []
+      },
+      "zoho_mcp": {
+        "status": "skipped",
+        "missing_native_capabilities": [
+          "dependency blast-radius routing",
+          "30-90d outage clustering / MTTR / MTBF / flapping detection",
+          "threshold misconfiguration & missed-alert correlation",
+          "audit-log change attribution windowing",
+          "maintenance suppression audit & recommendations",
+          "IT automation KB gap analysis"
+        ]
+      },
+      "comparison_cold": {
+        "compared": false,
+        "reason": "skipped"
+      },
+      "comparison_warm": {
+        "compared": false,
+        "reason": "skipped"
+      }
+    }
+  }
+}

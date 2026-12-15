@@ -3193,4 +3193,115 @@ mod tests {
             .await;
         assert!(notes.is_empty());
     }
+
+    #[tokio::test]
+    async fn ssl_expiring_a_plus_not_double_counted_as_weak_and_sla_rt_parses() {
+        let app = Router::new()
+            .route(
+                "/api/reports/ssl_cert/all",
+                get(|| async {
+                    r#"{
+                      "code": 0,
+                      "message": "success",
+                      "data": {
+                        "ssl_cert_report": [
+                          {
+                            "host_name": "quotes.joanathan.in",
+                            "grade": "A+",
+                            "expire": "29",
+                            "vuln": 0,
+                            "status": 2
+                          },
+                          {
+                            "host_name": "no-grade.example.com",
+                            "grade": "-",
+                            "expire": "90",
+                            "vuln": 0,
+                            "status": 1
+                          }
+                        ]
+                      }
+                    }"#
+                }),
+            )
+            .route(
+                "/api/reports/fqdn/ssl_domain_reports",
+                get(|| async { r#"{"code":0,"message":"success","data":{"fqdn_details":[]}}"# }),
+            )
+            .route(
+                "/api/reports/website_defacement/all",
+                get(|| async {
+                    r#"{"code":0,"message":"success","data":{"report_details":{"monitor_count":0,"total_links_count":0,"total_defaced_links_count":0},"website_defacement_report":[]}}"#
+                }),
+            )
+            .route(
+                "/api/reports/rbl/all",
+                get(|| async {
+                    r#"{"code":0,"message":"success","data":{"report_details":{"totalDomains":"0","totalIps":"0","blDomainCount":"0","blIpCount":"0"},"rbl_ip_report":[]}}"#
+                }),
+            )
+            .route(
+                "/api/reports/brand_reputation/all",
+                get(|| async {
+                    r#"{"code":0,"message":"success","data":{"report_details":{"malware_count":"0","phishing_count":"0","unwanted_software_count":"0"},"brand_reputation_report":[]}}"#
+                }),
+            )
+            .route(
+                "/api/reports/sla_reports/executive_summary/77012000000004538",
+                get(|| async {
+                    r#"{
+                      "code": 0,
+                      "message": "success",
+                      "data": {
+                        "summary": {"best_response_time":{"time":20.0}},
+                        "sla_details": [
+                          {"id":"1","name":"DNS Check","availability":{"availability":100.0},"response_time":{"response_time":20.0}}
+                        ],
+                        "info": {"resource_name":"joanathan.in"}
+                      }
+                    }"#
+                }),
+            );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.expect("serve");
+        });
+        let auth = Arc::new(
+            AuthManager::with_store(
+                AppConfig::default(),
+                Box::new(StaticTokenStore {
+                    bundle: TokenBundle {
+                        access_token: "live-tok".to_string(),
+                        refresh_token: "ref".to_string(),
+                        expires_at: Utc::now() + Duration::minutes(30),
+                        dc: DataCenter::Com,
+                        scopes: vec![],
+                    },
+                }),
+            )
+            .expect("auth"),
+        );
+        let client =
+            Site24x7Client::live_with_cache_path(auth, format!("http://{addr}/api"), false, None)
+                .expect("client");
+        let svc = Site24x7Service::new(client);
+
+        let sec = svc
+            .get_security_posture(Some(30))
+            .await
+            .expect("security posture");
+        assert_eq!(sec.total_ssl_certs, 2);
+        assert_eq!(sec.expiring_soon_count, 1);
+        assert_eq!(sec.weak_or_vulnerable_ssl_count, 0);
+        assert_eq!(sec.overall_risk_level, "WARNING");
+
+        let sla = svc
+            .get_sla_executive_summary("77012000000004538", None)
+            .await
+            .expect("sla summary");
+        assert_eq!(sla.items[0].response_time_ms, Some(20.0));
+        assert_eq!(sla.items[0].availability_status, None);
+    }
 }
