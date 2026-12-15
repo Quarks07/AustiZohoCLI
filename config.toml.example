@@ -1,0 +1,23 @@
+# Copy this file to your OS config directory:
+# - macOS:   ~/Library/Application Support/com.s247.s247/config.toml
+# - Linux:   ~/.config/s247/config.toml
+# - Windows: %APPDATA%\s247\s247\config\config.toml
+#
+# Or run `s247 auth login --client-id <ID> --client-secret <SECRET> --dc com`
+# to create it automatically with 0600 permissions.
+
+client_id = "1000.YOUR_ZOHO_CLIENT_ID"
+client_secret = "YOUR_ZOHO_CLIENT_SECRET"
+
+# Supported Zoho / Site24x7 data centers: com, in, eu, au, jp, cn
+dc = "com"
+
+# Must match the Authorized Redirect URI registered in the Zoho API Console
+redirect_uri = "http://127.0.0.1:8787/callback"
+
+# Read-only Site24x7 OAuth scopes
+scopes = [
+  "Site24x7.Admin.Read",
+  "Site24x7.Reports.Read",
+  "Site24x7.Operations.Read",
+]

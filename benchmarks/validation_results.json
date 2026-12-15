@@ -1,0 +1,237 @@
+{
+  "generated_at": "2026-12-15T07:19:31.694540+00:00",
+  "s247_bin": "/Users/austincelestia/.cargo/bin/s247",
+  "live_commands_total": 23,
+  "live_commands_passed": 23,
+  "summary": {
+    "total": 34,
+    "passed": 34,
+    "failed": 0
+  },
+  "parity_rows": [
+    {
+      "check": "Fleet Count & Status Parity",
+      "s247_val": "total=56 (Up=54, ConfigErr=1, Down=0)",
+      "reference_val": "dashboard=56, by-type sum=56, failing=2",
+      "match": true
+    },
+    {
+      "check": "Latency Percentiles (n=46)",
+      "s247_val": "p50=65.5, p95=4379.5, p99=4644.15, mean=807.37",
+      "reference_val": "Python min=4.0, p50=65.5, p95=4379.5, p99=4644.15, mean=807.37",
+      "match": true
+    },
+    {
+      "check": "Group SLA Compliance (77012000000004538, 7d @ 99.9%)",
+      "s247_val": "avail=99.973%, breached=False, margin=0.073%",
+      "reference_val": "avail=99.973%, breached=False, margin=0.073%",
+      "match": true
+    }
+  ],
+  "checks": [
+    {
+      "pillar": "Pillar 1: Live CLI Matrix & Safety",
+      "name": "live `auth verify`",
+      "status": "PASS",
+      "details": "JSON ok (165 bytes)"
+    },
+    {
+      "pillar": "Pillar 1: Live CLI Matrix & Safety",
+      "name": "live `dashboard overview`",
+      "status": "PASS",
+      "details": "JSON ok (6541 bytes)"
+    },
+    {
+      "pillar": "Pillar 1: Live CLI Matrix & Safety",
+      "name": "live `dashboard by-group`",
+      "status": "PASS",
+      "details": "JSON ok (2021 bytes)"
+    },
+    {
+      "pillar": "Pillar 1: Live CLI Matrix & Safety",
+      "name": "live `dashboard by-type`",
+      "status": "PASS",
+      "details": "JSON ok (961 bytes)"
+    },
+    {
+      "pillar": "Pillar 1: Live CLI Matrix & Safety",
+      "name": "live `monitors list`",
+      "status": "PASS",
+      "details": "JSON ok (21677 bytes)"
+    },
+    {
+      "pillar": "Pillar 1: Live CLI Matrix & Safety",
+      "name": "live `monitors get`",
+      "status": "PASS",
+      "details": "JSON ok (1306 bytes)"
+    },
+    {
+      "pillar": "Pillar 1: Live CLI Matrix & Safety",
+      "name": "live `monitors groups`",
+      "status": "PASS",
+      "details": "JSON ok (176 bytes)"
+    },
+    {
+      "pillar": "Pillar 1: Live CLI Matrix & Safety",
+      "name": "live `events list`",
+      "status": "PASS",
+      "details": "JSON ok (694 bytes)"
+    },
+    {
+      "pillar": "Pillar 1: Live CLI Matrix & Safety",
+      "name": "live `events alarms`",
+      "status": "PASS",
+      "details": "JSON ok (299 bytes)"
+    },
+    {
+      "pillar": "Pillar 1: Live CLI Matrix & Safety",
+      "name": "live `events outages`",
+      "status": "PASS",
+      "details": "JSON ok (65 bytes)"
+    },
+    {
+      "pillar": "Pillar 1: Live CLI Matrix & Safety",
+      "name": "live `reports availability --monitor`",
+      "status": "PASS",
+      "details": "JSON ok (272 bytes)"
+    },
+    {
+      "pillar": "Pillar 1: Live CLI Matrix & Safety",
+      "name": "live `reports availability --group`",
+      "status": "PASS",
+      "details": "JSON ok (269 bytes)"
+    },
+    {
+      "pillar": "Pillar 1: Live CLI Matrix & Safety",
+      "name": "live `reports performance`",
+      "status": "PASS",
+      "details": "JSON ok (224 bytes)"
+    },
+    {
+      "pillar": "Pillar 1: Live CLI Matrix & Safety",
+      "name": "live `reports summary`",
+      "status": "PASS",
+      "details": "JSON ok (220 bytes)"
+    },
+    {
+      "pillar": "Pillar 1: Live CLI Matrix & Safety",
+      "name": "live `reports outages`",
+      "status": "PASS",
+      "details": "JSON ok (65 bytes)"
+    },
+    {
+      "pillar": "Pillar 1: Live CLI Matrix & Safety",
+      "name": "live `reports logs`",
+      "status": "PASS",
+      "details": "JSON ok (963 bytes)"
+    },
+    {
+      "pillar": "Pillar 1: Live CLI Matrix & Safety",
+      "name": "live `rca deps`",
+      "status": "PASS",
+      "details": "JSON ok (769 bytes)"
+    },
+    {
+      "pillar": "Pillar 1: Live CLI Matrix & Safety",
+      "name": "live `rca outages`",
+      "status": "PASS",
+      "details": "JSON ok (298 bytes)"
+    },
+    {
+      "pillar": "Pillar 1: Live CLI Matrix & Safety",
+      "name": "live `rca alerting`",
+      "status": "PASS",
+      "details": "JSON ok (2995 bytes)"
+    },
+    {
+      "pillar": "Pillar 1: Live CLI Matrix & Safety",
+      "name": "live `rca activity`",
+      "status": "PASS",
+      "details": "JSON ok (763 bytes)"
+    },
+    {
+      "pillar": "Pillar 1: Live CLI Matrix & Safety",
+      "name": "live `rca maintenance`",
+      "status": "PASS",
+      "details": "JSON ok (432 bytes)"
+    },
+    {
+      "pillar": "Pillar 1: Live CLI Matrix & Safety",
+      "name": "live `rca automation audit`",
+      "status": "PASS",
+      "details": "JSON ok (1171 bytes)"
+    },
+    {
+      "pillar": "Pillar 1: Live CLI Matrix & Safety",
+      "name": "live `rca full`",
+      "status": "PASS",
+      "details": "JSON ok (6102 bytes)"
+    },
+    {
+      "pillar": "Pillar 1: Live CLI Matrix & Safety",
+      "name": "Safety guardrail: `rca automation apply` defaults to dry-run without `--confirm`",
+      "status": "PASS",
+      "details": "executed=False, dry_run=True"
+    },
+    {
+      "pillar": "Pillar 1: Live CLI Matrix & Safety",
+      "name": "Safety guardrail: audit confirms 0 dry-run automations persisted",
+      "status": "PASS",
+      "details": "0 unintended automations in Site24x7 account"
+    },
+    {
+      "pillar": "Pillar 2: Data Accuracy Audit",
+      "name": "Fleet count, status sum, and by-type parity",
+      "status": "PASS",
+      "details": "total=56, up=54, failing=2, by-type=56"
+    },
+    {
+      "pillar": "Pillar 2: Data Accuracy Audit",
+      "name": "Response-time min/p50/p95/p99/mean independent math audit",
+      "status": "PASS",
+      "details": "s247=(65.5/4379.5/4644.15) vs python=(65.5/4379.5/4644.15) tol<=0.5ms"
+    },
+    {
+      "pillar": "Pillar 2: Data Accuracy Audit",
+      "name": "Group SLA breach & margin deterministic math audit",
+      "status": "PASS",
+      "details": "avail=99.973% breached=False margin=0.073%"
+    },
+    {
+      "pillar": "Pillar 3: CLI Contract & Edge Cases",
+      "name": "JSON stdout cleanliness (zero ANSI/logs across 6 live commands)",
+      "status": "PASS",
+      "details": "errors=6/6 strict valid JSON"
+    },
+    {
+      "pillar": "Pillar 3: CLI Contract & Edge Cases",
+      "name": "CSV RFC-4180 structural integrity (4 commands)",
+      "status": "PASS",
+      "details": "errors=4/4 uniform header & row width"
+    },
+    {
+      "pillar": "Pillar 3: CLI Contract & Edge Cases",
+      "name": "Pagination disjointness & name asc/desc sort invariants",
+      "status": "PASS",
+      "details": "p1=5 p2=5 disjoint=True sorted_n=56"
+    },
+    {
+      "pillar": "Pillar 3: CLI Contract & Edge Cases",
+      "name": "Adversarial edge-case inputs (7 cases, non-zero exit, 0 panics)",
+      "status": "PASS",
+      "details": "errors=7/7 clean non-zero exits with 0 panics"
+    },
+    {
+      "pillar": "Pillar 3: CLI Contract & Edge Cases",
+      "name": "Offline --mock mode suite across 5 domains",
+      "status": "PASS",
+      "details": "errors=5/5 mock JSON passes"
+    },
+    {
+      "pillar": "Pillar 4: Security & Hygiene",
+      "name": "Zero secrets or OAuth tokens leaked in CLI outputs & repo reports",
+      "status": "PASS",
+      "details": "findings=0 leaks across captures & reports"
+    }
+  ]
+}

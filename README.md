@@ -1,0 +1,193 @@
+# `s247` — Native Rust CLI for Site24x7
+
+`s247` is a fast, standalone native Rust CLI for Site24x7 observability, reporting, and AIOps Root Cause Analysis (RCA). It supports multi-DC Zoho OAuth 2.0 authentication (backed by your OS keychain), offline `--mock` fixtures, deterministic latency/SLA math, parallel RCA fan-out, and `table`, `json`, or `csv` output.
+
+---
+
+## Overview & Architecture
+
+All subcommands share a single typed Rust core (`src/api/` and `src/auth/`), so live Site24x7 API v2.0 responses and offline `--mock` fixtures flow through the exact same `serde` models, status/period translators, and filtering/sorting/pagination engine:
+
+```text
+           ┌───────────────────────────────────┐
+           │        s247 Binary (Rust)         │
+           └─────────────────┬─────────────────┘
+                             ▼
+                  Terminal CLI (`src/cli/`)
+                 table  |  json  |  csv
+                             ▼
+                Site24x7Service (`src/api/`)
+        Live HTTP (Zoho OAuth 2.0) | Offline --mock
+```
+
+### Site24x7 Capability Mapping
+
+| Site24x7 Area | CLI Commands |
+| --- | --- |
+| **Monitors** (`#/home/monitors`) | `s247 monitors list`, `get`, `groups` |
+| **Dashboards** (`#/home/dashboards`) | `s247 dashboard overview`, `noc`, `by-group`, `by-type` |
+| **Events** (`#/events`) | `s247 events list`, `alarms`, `outages` |
+| **Reports** (`#/reports/`) | `s247 reports availability`, `performance`, `summary`, `outages`, `logs` |
+| **AIOps RCA** | `s247 rca deps`, `outages`, `alerting`, `activity`, `maintenance`, `automation`, `full` |
+| **Authentication** | `s247 auth login`, `status`, `refresh`, `logout` |
+
+---
+
+## Installation
+
+Requires Rust **1.88+**.
+
+```bash
+# Build the optimized release binary
+cargo build --release
+
+# Or install `s247` globally onto your PATH (~/.cargo/bin/s247)
+cargo install --path .
+```
+
+The compiled release binary is written to `./target/release/s247`.
+
+---
+
+## Zoho OAuth 2.0 Setup Guide
+
+Site24x7 uses Zoho OAuth 2.0. To connect your live account:
+
+1. Open the **Zoho API Console** for your region:
+   - US / Global (`.com`): `https://api-console.zoho.com`
+   - India (`.in`): `https://api-console.zoho.in`
+   - Europe (`.eu`): `https://api-console.zoho.eu`
+   - Australia (`.com.au`): `https://api-console.zoho.com.au`
+   - Japan (`.jp`): `https://api-console.zoho.jp`
+   - China (`.com.cn`): `https://api-console.zoho.com.cn`
+2. Click **Add Client** -> choose **Server-based Applications**.
+3. Set the **Authorized Redirect URI** to:
+   ```text
+   http://127.0.0.1:8787/callback
+   ```
+4. Copy your **Client ID** and **Client Secret**.
+5. Authenticate from your terminal (adjust `--dc` if your account is not in `com`; add `--write` if you plan to create/map IT Automations):
+   ```bash
+   s247 auth login \
+     --client-id "1000.YOUR_CLIENT_ID" \
+     --client-secret "YOUR_CLIENT_SECRET" \
+     --dc com
+   ```
+   This saves your client config to your OS config directory (`0600` permissions on Unix; see [`config.toml.example`](config.toml.example)), opens your browser for Zoho consent with read-only scopes:
+   - `Site24x7.Admin.Read`
+   - `Site24x7.Reports.Read`
+   - `Site24x7.Operations.Read`
+
+   (or extended write scopes when `--write` is passed), and stores your OAuth tokens in your OS keychain (with automatic `0600` `tokens.json` fallback on headless systems).
+
+### Auth Management & Safeguards
+
+```bash
+s247 auth status                # Inspect DC, masked client ID, token backend, and TTL
+s247 auth verify                # Probe GET /api/current_status to confirm live connectivity
+s247 auth status --check        # Show auth status and verify live connectivity
+s247 auth status --format json  # Machine-readable auth status
+s247 auth refresh               # Force-refresh the access token
+s247 auth logout                # Remove stored tokens from keyring & fallback file
+```
+
+- **Resilience & Rate-Limit Protection:** Zoho limits accounts to 20 refresh tokens and 10 active access tokens per refresh token. `s247` caches access tokens locally (single-flight refresh on expiry/HTTP 401), honors HTTP 429 `Retry-After` exponential backoff, and retries idempotent `GET` calls cleanly.
+
+---
+
+## Offline Testing (`--mock`)
+
+Explore every CLI command immediately without Zoho credentials using `--mock` (or `S247_MOCK=1`):
+
+```bash
+s247 dashboard overview --mock
+s247 monitors list --mock --sort response_time --desc
+s247 events list --mock --page 1 --limit 25 --sort time --desc
+s247 reports availability --mock --group grp_prod_web --period 7d
+s247 rca full --mock --monitor mon-103 --days 30
+```
+
+Mock fixtures include 12 monitors (`7 Up`, `2 Down`, `1 Trouble`, `1 Critical`, `1 Maintenance`) across 4 groups (`grp_prod_web`, `grp_core_api`, `grp_db_cache`, `grp_edge_cert`) and 6 monitor types (`URL`, `RESTAPI`, `SERVER`, `SSL_CERT`, `DNS`, `PORT`).
+
+---
+
+## CLI Command Cheat Sheet
+
+### Global Flags (usable before or after subcommands)
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--format <table\|json\|csv>` | `table` | Output format |
+| `--sort <COLUMN>` | command default | Sort column name |
+| `--desc` | `false` | Sort in descending order |
+| `--columns <COL1,COL2,...>` | command default | Project specific columns (supports aliases like `rt`, `id`) |
+| `--page <N>` | `1` | 1-indexed page number (`>= 1`) |
+| `--limit <N>` | `25` | Items per page (`>= 1`) |
+| `--dc <com\|in\|eu\|au\|jp\|cn>` | `com` | Data center override (`S247_DC`) |
+| `--mock` | `false` | Use offline mock fixtures (`S247_MOCK`) |
+| `--refresh` | `false` | Bypass 45s in-memory API cache for fresh live data |
+| `-v`, `--verbose` | `false` | Debug logging to `stderr` |
+
+### Examples
+
+```bash
+# Monitors: filter failing monitors, project columns, and export CSV
+s247 monitors list --mock --status down,trouble --columns name,status,rt --format csv
+
+# Monitors: inspect full configuration + live state by ID or name
+s247 monitors get "Payments Gateway API" --mock
+s247 monitors groups --mock
+
+# Dashboards: executive overview (with p50/p95/p99 & outliers), NOC view, group/type rollups
+s247 dashboard overview --mock
+s247 dashboard noc --mock --only-issues
+s247 dashboard by-group --mock --sort down --desc
+s247 dashboard by-type --mock
+
+# Events, active alarms, and outages
+s247 events list --mock --severity down,critical --period 24h --page 1 --limit 25
+s247 events alarms --mock
+s247 events outages --mock --period 7d
+
+# Reports: availability (with SLA target), performance, summary, outages, and poll logs
+s247 reports availability --mock --group grp_core_api --period 7d
+s247 reports performance --mock --monitor mon-103 --attribute response_time --period 24h
+s247 reports summary --mock --monitor mon-101 --period 24h --format json
+s247 reports outages --mock --monitor mon-103 --period 30d
+s247 reports logs --mock --monitor mon-103 --limit 10
+
+# AIOps Root Cause Analysis (RCA)
+s247 rca deps --mock --monitor mon-103
+s247 rca outages --mock --monitor mon-103 --days 30
+s247 rca alerting --mock --days 30
+s247 rca activity --mock --monitor mon-103 --hours 24
+s247 rca maintenance --mock --days 30
+s247 rca automation audit --mock --monitor mon-103
+s247 rca full --mock --monitor mon-103 --days 30 --hours 24
+
+# Dry-run vs confirmed IT Automation create/reuse/delete
+s247 rca automation apply --mock --mode create --monitors mon-103 --name hook-1 --action-type webhook --config '{"action_url":"https://example.invalid"}'
+s247 rca automation apply --mock --mode create --monitors mon-103 --name hook-1 --action-type webhook --config '{"action_url":"https://example.invalid"}' --confirm
+
+# Piping JSON to jq or truncating safely with head
+s247 monitors list --mock --format json | jq '.items[] | select(.status == "Down") | .name'
+s247 events list --mock | head -n 5
+```
+
+---
+
+## Testing, QA & Benchmarks
+
+```bash
+# Unit + compiled-binary E2E integration tests
+cargo test
+
+# Live read-only QA across all CLI domains (add --include-write-test to verify create/map/delete)
+./scripts/live_qa.sh
+
+# Full 4-pillar CLI accuracy, formatting, edge-case & security validation -> VALIDATION_REPORT.md
+./scripts/validate_all.py
+
+# Binary size, RSS memory, latency & sequential baseline benchmark -> BENCHMARK_REPORT.md
+./scripts/benchmark_cli.sh --runs 5
+```

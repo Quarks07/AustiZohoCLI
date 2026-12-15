@@ -1,0 +1,10 @@
+/target
+Cargo.lock.bak
+.env
+.env.*
+config.toml
+tokens.json
+.DS_Store
+*.swp
+*.swo
+site_*.json

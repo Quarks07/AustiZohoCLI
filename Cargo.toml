@@ -1,0 +1,34 @@
+[package]
+name = "s247"
+version = "0.1.0"
+edition = "2024"
+description = "Fast, standalone Site24x7 native Rust CLI"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[dependencies]
+anyhow = "1.0.105"
+axum = "0.8.9"
+chrono = { version = "0.4.45", features = ["serde"] }
+clap = { version = "4.6.10", features = ["derive", "env"] }
+comfy-table = "8.0.1"
+csv = "1.4.0"
+directories = "6.0.0"
+keyring = "4.2.0"
+open = "5.4.5"
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "http2", "gzip", "brotli", "form"] }
+rustls = { version = "0.23.49", default-features = false, features = ["std", "tls12", "aws_lc_rs"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["full"] }
+toml = "1.2.3"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+url = "2.5.9"
+webpki-roots = "1.0.12"
