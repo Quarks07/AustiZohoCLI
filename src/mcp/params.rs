@@ -1,0 +1,759 @@
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
+use serde::{Deserialize, Deserializer};
+use serde_json::Value;
+
+/// Deserializes `Option<Vec<String>>` accepting `null`, a JSON array of strings,
+/// or a comma-separated string (e.g. `"down,trouble"`).
+pub fn deserialize_opt_string_vec<'de, D>(deserializer: D) -> Result<Option<Vec<String>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let val = Option::<Value>::deserialize(deserializer)?;
+    match val {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => {
+            let items: Vec<String> = s
+                .split(',')
+                .map(str::trim)
+                .filter(|item| !item.is_empty())
+                .map(ToOwned::to_owned)
+                .collect();
+            if items.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(items))
+            }
+        }
+        Some(Value::Array(arr)) => {
+            let mut items = Vec::with_capacity(arr.len());
+            for elem in arr {
+                match elem {
+                    Value::String(s) => {
+                        let trimmed = s.trim();
+                        if !trimmed.is_empty() {
+                            items.push(trimmed.to_owned());
+                        }
+                    }
+                    Value::Null => {}
+                    other => {
+                        return Err(serde::de::Error::custom(format!(
+                            "expected string element in array, got {other}"
+                        )));
+                    }
+                }
+            }
+            if items.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(items))
+            }
+        }
+        Some(other) => Err(serde::de::Error::custom(format!(
+            "expected string array, comma-separated string, or null; got {other}"
+        ))),
+    }
+}
+
+/// Deserializes `Vec<String>` accepting `null`, a JSON array of strings, or a comma-separated string.
+pub fn deserialize_string_vec<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(deserialize_opt_string_vec(deserializer)?.unwrap_or_default())
+}
+
+/// Deserializes an optional JSON object/value accepting `null`, omitted, a JSON object,
+/// or a JSON-encoded object string.
+pub fn deserialize_opt_json_value<'de, D>(deserializer: D) -> Result<Option<Value>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let val = Option::<Value>::deserialize(deserializer)?;
+    match val {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("null") {
+                return Ok(None);
+            }
+            let parsed: Value = serde_json::from_str(trimmed).map_err(|e| {
+                serde::de::Error::custom(format!("expected JSON object for config: {e}"))
+            })?;
+            match parsed {
+                Value::Null => Ok(None),
+                other => Ok(Some(other)),
+            }
+        }
+        Some(other) => Ok(Some(other)),
+    }
+}
+
+fn opt_json_object_schema(_gen: &mut SchemaGenerator) -> Schema {
+    json_schema!({
+        "type": ["object", "null"],
+        "additionalProperties": true
+    })
+}
+
+/// Deserializes `Option<String>` accepting `null` or empty/whitespace strings as `None`.
+pub fn deserialize_opt_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let val = Option::<Value>::deserialize(deserializer)?;
+    match val {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(trimmed.to_owned()))
+            }
+        }
+        Some(Value::Number(n)) => Ok(Some(n.to_string())),
+        Some(Value::Bool(b)) => Ok(Some(b.to_string())),
+        Some(other) => Err(serde::de::Error::custom(format!(
+            "expected string or null, got {other}"
+        ))),
+    }
+}
+
+/// Deserializes `Option<usize>` accepting `null`, empty string, integer, or numeric string.
+pub fn deserialize_opt_usize<'de, D>(deserializer: D) -> Result<Option<usize>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let val = Option::<Value>::deserialize(deserializer)?;
+    match val {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) => {
+            let u = n.as_u64().ok_or_else(|| {
+                serde::de::Error::custom(format!("expected non-negative integer, got {n}"))
+            })?;
+            usize::try_from(u)
+                .map(Some)
+                .map_err(|_| serde::de::Error::custom("integer out of range for usize"))
+        }
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else {
+                trimmed
+                    .parse::<usize>()
+                    .map(Some)
+                    .map_err(|_| serde::de::Error::custom(format!("invalid integer '{trimmed}'")))
+            }
+        }
+        Some(other) => Err(serde::de::Error::custom(format!(
+            "expected integer or null, got {other}"
+        ))),
+    }
+}
+
+/// Deserializes `Option<u32>` accepting `null`, empty string, integer, or numeric string.
+pub fn deserialize_opt_u32<'de, D>(deserializer: D) -> Result<Option<u32>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let val = Option::<Value>::deserialize(deserializer)?;
+    match val {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) => {
+            let u = n.as_u64().ok_or_else(|| {
+                serde::de::Error::custom(format!("expected non-negative integer, got {n}"))
+            })?;
+            u32::try_from(u)
+                .map(Some)
+                .map_err(|_| serde::de::Error::custom("integer out of range for u32"))
+        }
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else {
+                trimmed
+                    .parse::<u32>()
+                    .map(Some)
+                    .map_err(|_| serde::de::Error::custom(format!("invalid integer '{trimmed}'")))
+            }
+        }
+        Some(other) => Err(serde::de::Error::custom(format!(
+            "expected integer or null, got {other}"
+        ))),
+    }
+}
+
+/// Deserializes `Option<bool>` accepting `null`, empty string, boolean, or `"true"`/`"false"`.
+pub fn deserialize_opt_bool<'de, D>(deserializer: D) -> Result<Option<bool>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let val = Option::<Value>::deserialize(deserializer)?;
+    match val {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(b)),
+        Some(Value::String(s)) => {
+            let trimmed = s.trim().to_ascii_lowercase();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else {
+                match trimmed.as_str() {
+                    "true" | "1" | "yes" => Ok(Some(true)),
+                    "false" | "0" | "no" => Ok(Some(false)),
+                    _ => Err(serde::de::Error::custom(format!(
+                        "invalid boolean '{trimmed}'"
+                    ))),
+                }
+            }
+        }
+        Some(other) => Err(serde::de::Error::custom(format!(
+            "expected boolean or null, got {other}"
+        ))),
+    }
+}
+
+/// Deserializes `Option<f64>` accepting `null`, empty string, number, or numeric string.
+pub fn deserialize_opt_f64<'de, D>(deserializer: D) -> Result<Option<f64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let val = Option::<Value>::deserialize(deserializer)?;
+    match val {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) => n
+            .as_f64()
+            .map(Some)
+            .ok_or_else(|| serde::de::Error::custom(format!("invalid float {n}"))),
+        Some(Value::String(s)) => {
+            let trimmed = s.trim().trim_end_matches('%').trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else {
+                trimmed
+                    .parse::<f64>()
+                    .map(Some)
+                    .map_err(|_| serde::de::Error::custom(format!("invalid float '{trimmed}'")))
+            }
+        }
+        Some(other) => Err(serde::de::Error::custom(format!(
+            "expected number or null, got {other}"
+        ))),
+    }
+}
+
+/// Parameters for `list_monitors`.
+#[derive(Debug, Default, Clone, Deserialize, JsonSchema)]
+pub struct ListMonitorsParams {
+    /// Filter by status values: up, down, trouble, critical, maintenance, suspended.
+    #[serde(default, deserialize_with = "deserialize_opt_string_vec")]
+    pub statuses: Option<Vec<String>>,
+
+    /// Filter by monitor type, e.g. URL, RESTAPI, SERVER, SSL_CERT, DNS, PORT.
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub monitor_type: Option<String>,
+
+    /// Filter by monitor group ID or display name.
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub group: Option<String>,
+
+    /// Case-insensitive substring search across name, ID, target, or outage reason.
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub search: Option<String>,
+
+    /// If true, return only Down, Critical, Trouble, or ConfigurationError monitors.
+    #[serde(default, deserialize_with = "deserialize_opt_bool")]
+    pub only_issues: Option<bool>,
+
+    /// Sort column: name, status, type, response_time, last_polled, group.
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub sort_by: Option<String>,
+
+    /// Sort descending when true.
+    #[serde(default, deserialize_with = "deserialize_opt_bool")]
+    pub desc: Option<bool>,
+
+    /// 1-indexed page number, default 1.
+    #[serde(default, deserialize_with = "deserialize_opt_usize")]
+    pub page: Option<usize>,
+
+    /// Items per page, default 25.
+    #[serde(default, deserialize_with = "deserialize_opt_usize")]
+    pub limit: Option<usize>,
+
+    /// Bypass the 45-second in-memory status cache when true (default false).
+    #[serde(default, deserialize_with = "deserialize_opt_bool")]
+    pub refresh: Option<bool>,
+}
+
+/// Parameters for `list_monitor_groups`.
+#[derive(Debug, Default, Clone, Deserialize, JsonSchema)]
+pub struct ListMonitorGroupsParams {
+    /// Bypass the 45-second in-memory status/group cache when true (default false).
+    #[serde(default, deserialize_with = "deserialize_opt_bool")]
+    pub refresh: Option<bool>,
+}
+
+/// Parameters for `get_monitor`.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct GetMonitorParams {
+    /// Exact monitor ID (e.g. mon-101) or case-insensitive display name.
+    pub id_or_name: String,
+}
+
+/// Parameters for `get_dashboard_overview`.
+#[derive(Debug, Default, Clone, Deserialize, JsonSchema)]
+pub struct DashboardOverviewParams {
+    /// Breakdown mode: 'overview' (default), 'group', or 'type'.
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub group_by: Option<String>,
+
+    /// Filter to unhealthy monitors only (applies to overview mode).
+    #[serde(default, deserialize_with = "deserialize_opt_bool")]
+    pub only_issues: Option<bool>,
+
+    /// Scope overview to a specific group ID or name.
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub group: Option<String>,
+
+    /// Sort field for group/type rollups: name, total, up, down, trouble, health_pct, response_time.
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub sort_by: Option<String>,
+
+    /// Sort descending when true.
+    #[serde(default, deserialize_with = "deserialize_opt_bool")]
+    pub desc: Option<bool>,
+
+    /// Bypass the 45-second in-memory status cache when true (default false).
+    #[serde(default, deserialize_with = "deserialize_opt_bool")]
+    pub refresh: Option<bool>,
+}
+
+/// Parameters for `list_events`.
+#[derive(Debug, Default, Clone, Deserialize, JsonSchema)]
+pub struct ListEventsParams {
+    /// Filter by severity: down, critical, trouble, up, maintenance.
+    #[serde(default, deserialize_with = "deserialize_opt_string_vec")]
+    pub severities: Option<Vec<String>>,
+
+    /// Filter by monitor ID or display name substring.
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub monitor: Option<String>,
+
+    /// Time window filter: 1h, 6h, 12h, 24h, today, yesterday, 7d, 30d.
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub period: Option<String>,
+
+    /// If true, return only currently active Down/Critical/Trouble alarms.
+    #[serde(default, deserialize_with = "deserialize_opt_bool")]
+    pub only_active_alarms: Option<bool>,
+
+    /// Sort column: time, severity, monitor, duration.
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub sort_by: Option<String>,
+
+    /// Sort descending when true (default true for newest first).
+    #[serde(default, deserialize_with = "deserialize_opt_bool")]
+    pub desc: Option<bool>,
+
+    /// 1-indexed page number, default 1.
+    #[serde(default, deserialize_with = "deserialize_opt_usize")]
+    pub page: Option<usize>,
+
+    /// Events per page, default 25.
+    #[serde(default, deserialize_with = "deserialize_opt_usize")]
+    pub limit: Option<usize>,
+
+    /// Bypass the 45-second in-memory status cache when true (default false).
+    #[serde(default, deserialize_with = "deserialize_opt_bool")]
+    pub refresh: Option<bool>,
+}
+
+/// Parameters for `get_availability_report`.
+#[derive(Debug, Default, Clone, Deserialize, JsonSchema)]
+pub struct AvailabilityReportParams {
+    /// Monitor ID or name (mutually exclusive with group_id).
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub monitor_id: Option<String>,
+
+    /// Monitor group ID or name (mutually exclusive with monitor_id).
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub group_id: Option<String>,
+
+    /// Reporting period: 1h, 6h, 12h, 24h, today, yesterday, 7d (default), 30d.
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub period: Option<String>,
+
+    /// Sort column: name, availability, downtime, outages.
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub sort_by: Option<String>,
+
+    /// Sort descending when true.
+    #[serde(default, deserialize_with = "deserialize_opt_bool")]
+    pub desc: Option<bool>,
+
+    /// SLA availability target percentage (default 99.9) used to compute `sla_breached` and `sla_margin_pct`.
+    #[serde(default, deserialize_with = "deserialize_opt_f64")]
+    pub sla_target: Option<f64>,
+}
+
+/// Parameters for `get_performance_report`.
+#[derive(Debug, Default, Clone, Deserialize, JsonSchema)]
+pub struct PerformanceReportParams {
+    /// Monitor ID or name (mutually exclusive with group_id).
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub monitor_id: Option<String>,
+
+    /// Monitor group ID or name (mutually exclusive with monitor_id).
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub group_id: Option<String>,
+
+    /// Metric attribute name, default 'response_time'.
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub attribute: Option<String>,
+
+    /// Reporting period: 1h, 6h, 12h, 24h (default), today, yesterday, 7d, 30d.
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub period: Option<String>,
+}
+
+/// Parameters for `get_summary_report`.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct SummaryReportParams {
+    /// Target monitor ID or name.
+    pub monitor_id: String,
+
+    /// Reporting period: 1h, 6h, 12h, 24h (default), today, yesterday, 7d, 30d.
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub period: Option<String>,
+}
+
+/// Parameters for `get_outages_report`.
+#[derive(Debug, Default, Clone, Deserialize, JsonSchema)]
+pub struct OutagesReportParams {
+    /// Optional monitor ID or name; when omitted, aggregates across affected monitors.
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub monitor_id: Option<String>,
+
+    /// Reporting period: 1h, 6h, 12h, 24h, today, yesterday, 7d (default), 30d.
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub period: Option<String>,
+
+    /// Sort outages descending by start_time when true (default true).
+    #[serde(default, deserialize_with = "deserialize_opt_bool")]
+    pub desc: Option<bool>,
+
+    /// 1-indexed page number, default 1.
+    #[serde(default, deserialize_with = "deserialize_opt_usize")]
+    pub page: Option<usize>,
+
+    /// Outages per page, default 25.
+    #[serde(default, deserialize_with = "deserialize_opt_usize")]
+    pub limit: Option<usize>,
+}
+
+/// Parameters for `get_poll_logs`.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct PollLogsParams {
+    /// Target monitor ID or name.
+    pub monitor_id: String,
+
+    /// Date in YYYY-MM-DD format (defaults to today's local date).
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub date: Option<String>,
+
+    /// Maximum number of recent poll log entries to return, default 25.
+    #[serde(default, deserialize_with = "deserialize_opt_usize")]
+    pub limit: Option<usize>,
+}
+
+/// Parameters for `get_triage_snapshot`.
+#[derive(Debug, Default, Clone, Deserialize, JsonSchema)]
+pub struct TriageSnapshotParams {
+    /// Maximum number of failing and slowest monitors to include in each slice (default 10).
+    #[serde(default, deserialize_with = "deserialize_opt_usize")]
+    pub limit: Option<usize>,
+
+    /// Maximum number of latest events/alarms to include (default 5).
+    #[serde(default, deserialize_with = "deserialize_opt_usize")]
+    pub events_limit: Option<usize>,
+
+    /// Bypass the 45-second in-memory status cache when true (default false).
+    #[serde(default, deserialize_with = "deserialize_opt_bool")]
+    pub refresh: Option<bool>,
+}
+
+/// Parameters for `get_monitor_timeline`.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct MonitorTimelineParams {
+    /// Exact monitor ID or case-insensitive display name.
+    pub monitor_id: String,
+
+    /// Time window for events and outages: 1h, 6h, 12h, 24h (default), today, yesterday, 7d, 30d.
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub period: Option<String>,
+
+    /// Maximum recent poll log entries to include (default 10).
+    #[serde(default, deserialize_with = "deserialize_opt_usize")]
+    pub logs_limit: Option<usize>,
+
+    /// Poll logs date in YYYY-MM-DD format (defaults to today's local date).
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub date: Option<String>,
+
+    /// Bypass the 45-second in-memory status cache when true (default false).
+    #[serde(default, deserialize_with = "deserialize_opt_bool")]
+    pub refresh: Option<bool>,
+}
+
+/// Parameters for `analyze_outage_patterns`.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct AnalyzeOutagePatternsParams {
+    /// Target monitor ID or display name.
+    pub monitor_id: String,
+
+    /// Optional list (or comma-separated string) of dependent monitor IDs/names for cascading failure correlation.
+    #[serde(default, deserialize_with = "deserialize_opt_string_vec")]
+    pub dependent_monitor_ids: Option<Vec<String>>,
+
+    /// Lookback window in days (clamped to 30..=90, default 30).
+    #[serde(default, deserialize_with = "deserialize_opt_u32")]
+    pub days: Option<u32>,
+
+    /// Automatically discover dependent monitors via dependency maps when dependent_monitor_ids is empty (default true).
+    #[serde(default, deserialize_with = "deserialize_opt_bool")]
+    pub include_dependents: Option<bool>,
+
+    /// Bypass the 45-second in-memory status cache when true (default false).
+    #[serde(default, deserialize_with = "deserialize_opt_bool")]
+    pub refresh: Option<bool>,
+}
+
+/// Parameters for `audit_alerting_config`.
+#[derive(Debug, Default, Clone, Deserialize, JsonSchema)]
+pub struct AuditAlertingConfigParams {
+    /// Optional monitor ID or name (omit for full-account alerting audit).
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub monitor_id: Option<String>,
+
+    /// Lookback window in days for missed-alert log cross-referencing (default 30).
+    #[serde(default, deserialize_with = "deserialize_opt_u32")]
+    pub days: Option<u32>,
+
+    /// Bypass the 45-second in-memory status cache when true (default false).
+    #[serde(default, deserialize_with = "deserialize_opt_bool")]
+    pub refresh: Option<bool>,
+}
+
+/// Parameters for `audit_maintenance`.
+#[derive(Debug, Default, Clone, Deserialize, JsonSchema)]
+pub struct AuditMaintenanceParams {
+    /// Optional monitor ID or name (omit for full-account maintenance audit).
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub monitor_id: Option<String>,
+
+    /// Lookback window in days for outage overlap and recurrence checks (default 30).
+    #[serde(default, deserialize_with = "deserialize_opt_u32")]
+    pub days: Option<u32>,
+
+    /// Bypass the 45-second in-memory status cache when true (default false).
+    #[serde(default, deserialize_with = "deserialize_opt_bool")]
+    pub refresh: Option<bool>,
+}
+
+/// Parameters for `get_dependency_impact`.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct GetDependencyImpactParams {
+    /// Target root monitor ID or display name.
+    pub monitor_id: String,
+
+    /// Dependency source: 'auto' (default), 'cloud', 'k8s', 'server', 'apm', or 'network'.
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub source: Option<String>,
+
+    /// Bypass the 45-second in-memory status cache when true (default false).
+    #[serde(default, deserialize_with = "deserialize_opt_bool")]
+    pub refresh: Option<bool>,
+}
+
+/// Parameters for `analyze_activity_changes`.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct AnalyzeActivityChangesParams {
+    /// Target monitor ID or display name.
+    pub monitor_id: String,
+
+    /// Lookback window in hours (1..=720, default 24).
+    #[serde(default, deserialize_with = "deserialize_opt_u32")]
+    pub hours: Option<u32>,
+
+    /// Bypass the 45-second in-memory status cache when true (default false).
+    #[serde(default, deserialize_with = "deserialize_opt_bool")]
+    pub refresh: Option<bool>,
+}
+
+/// Parameters for `audit_it_automations`.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct AuditItAutomationsParams {
+    /// Target monitor ID or display name.
+    pub monitor_id: String,
+
+    /// Bypass the 45-second in-memory status cache when true (default false).
+    #[serde(default, deserialize_with = "deserialize_opt_bool")]
+    pub refresh: Option<bool>,
+}
+
+/// Parameters for `preview_it_automation` (strictly read-only dry-run plan).
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct PreviewItAutomationParams {
+    /// Remediation mode: 'reuse' (map existing automation_id) or 'create' (create via POST /it_automation and map).
+    pub mode: String,
+
+    /// Destination monitor IDs or display names (array or comma-separated string).
+    #[serde(default, deserialize_with = "deserialize_string_vec")]
+    pub destination_monitor_ids: Vec<String>,
+
+    /// Existing IT Automation action_id (required when mode='reuse').
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub automation_id: Option<String>,
+
+    /// New IT Automation display name (required when mode='create').
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub name: Option<String>,
+
+    /// New IT Automation action type (required when mode='create', e.g. 'Invoke REST API / Webhook' or '2').
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub action_type: Option<String>,
+
+    /// Optional JSON configuration fields for mode='create' (e.g. action_url, script_path, service_name).
+    #[serde(default, deserialize_with = "deserialize_opt_json_value")]
+    #[schemars(schema_with = "opt_json_object_schema")]
+    pub config: Option<serde_json::Value>,
+}
+
+/// Parameters for `apply_it_automation`.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct ApplyItAutomationParams {
+    /// Remediation mode: 'reuse' (map existing automation_id) or 'create' (create via POST /it_automation and map).
+    pub mode: String,
+
+    /// Destination monitor IDs or display names (array or comma-separated string).
+    #[serde(default, deserialize_with = "deserialize_string_vec")]
+    pub destination_monitor_ids: Vec<String>,
+
+    /// Existing IT Automation action_id (required when mode='reuse').
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub automation_id: Option<String>,
+
+    /// New IT Automation display name (required when mode='create').
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub name: Option<String>,
+
+    /// New IT Automation action type (required when mode='create', e.g. 'Invoke REST API / Webhook' or '2').
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub action_type: Option<String>,
+
+    /// Optional JSON configuration fields for mode='create' (e.g. action_url, script_path, service_name).
+    #[serde(default, deserialize_with = "deserialize_opt_json_value")]
+    #[schemars(schema_with = "opt_json_object_schema")]
+    pub config: Option<serde_json::Value>,
+
+    /// Safety dry-run flag (default true). Must be explicitly false alongside confirm=true to execute writes.
+    #[serde(default, deserialize_with = "deserialize_opt_bool")]
+    pub dry_run: Option<bool>,
+
+    /// Explicit confirmation flag (default false). Must be explicitly true alongside dry_run=false to execute writes.
+    #[serde(default, deserialize_with = "deserialize_opt_bool")]
+    pub confirm: Option<bool>,
+}
+
+/// Parameters for `run_full_rca`.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct RunFullRcaParams {
+    /// Target monitor ID or display name.
+    pub monitor_id: String,
+
+    /// Lookback window in days for outage patterns, alerting audit, and maintenance audit (clamped 30..=90, default 30).
+    #[serde(default, deserialize_with = "deserialize_opt_u32")]
+    pub days: Option<u32>,
+
+    /// Lookback window in hours for Audit Logs, Infra Events, and conditional Azure Activity Logs (1..=720, default 24).
+    #[serde(default, deserialize_with = "deserialize_opt_u32")]
+    pub activity_hours: Option<u32>,
+
+    /// Bypass the 45-second in-memory status cache when true (default false).
+    #[serde(default, deserialize_with = "deserialize_opt_bool")]
+    pub refresh: Option<bool>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn params_accept_nulls_and_comma_separated_strings() {
+        let json = r#"{
+            "statuses": "down, trouble",
+            "monitor_type": null,
+            "group": "  ",
+            "only_issues": "true",
+            "page": "2",
+            "limit": null
+        }"#;
+        let parsed: ListMonitorsParams = serde_json::from_str(json).expect("deserialize");
+        assert_eq!(
+            parsed.statuses,
+            Some(vec!["down".to_string(), "trouble".to_string()])
+        );
+        assert_eq!(parsed.monitor_type, None);
+        assert_eq!(parsed.group, None);
+        assert_eq!(parsed.only_issues, Some(true));
+        assert_eq!(parsed.page, Some(2));
+        assert_eq!(parsed.limit, None);
+
+        let arr_json = r#"{"statuses": ["up", "down"], "severities": null}"#;
+        let mon: ListMonitorsParams = serde_json::from_str(arr_json).expect("deserialize arr");
+        assert_eq!(
+            mon.statuses,
+            Some(vec!["up".to_string(), "down".to_string()])
+        );
+
+        let ev: ListEventsParams =
+            serde_json::from_str(r#"{"severities": "down,critical", "limit": null}"#)
+                .expect("deserialize events");
+        assert_eq!(
+            ev.severities,
+            Some(vec!["down".to_string(), "critical".to_string()])
+        );
+        assert_eq!(ev.limit, None);
+
+        // Reuse mode omitting `config` or passing `config: null`
+        let reuse_omitted: ApplyItAutomationParams = serde_json::from_str(
+            r#"{"mode":"reuse","destination_monitor_ids":["mon-103"],"automation_id":"act-201"}"#,
+        )
+        .expect("reuse without config");
+        assert_eq!(reuse_omitted.config, None);
+
+        let reuse_null: ApplyItAutomationParams = serde_json::from_str(
+            r#"{"mode":"reuse","destination_monitor_ids":"mon-103","automation_id":"act-201","config":null}"#,
+        )
+        .expect("reuse with null config");
+        assert_eq!(reuse_null.config, None);
+
+        let create_str_cfg: ApplyItAutomationParams = serde_json::from_str(
+            r#"{"mode":"create","destination_monitor_ids":["mon-103"],"name":"Hook","action_type":"2","config":"{\"action_url\":\"https://ops.example/hook\"}"}"#,
+        )
+        .expect("create with stringified config");
+        assert!(create_str_cfg.config.is_some());
+
+        // Verify JSON schema keeps `config` optional with explicit ["object", "null"] type
+        let schema = schemars::schema_for!(ApplyItAutomationParams);
+        let schema_val = serde_json::to_value(schema).expect("schema json");
+        let required = schema_val["required"].as_array().expect("required array");
+        assert!(!required.iter().any(|v| v == "config"));
+        assert_eq!(
+            schema_val["properties"]["config"]["type"],
+            serde_json::json!(["object", "null"])
+        );
+    }
+}

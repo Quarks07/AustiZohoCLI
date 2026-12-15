@@ -2,7 +2,7 @@
 name = "s247"
 version = "0.1.0"
 edition = "2024"
-description = "Fast, standalone Site24x7 native Rust CLI"
+description = "Dual-mode Site24x7 CLI and local stdio MCP server"
 
 [profile.release]
 opt-level = 3
@@ -22,7 +22,9 @@ directories = "6.0.0"
 keyring = "4.2.0"
 open = "5.4.5"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "http2", "gzip", "brotli", "form"] }
+rmcp = { version = "3.12.1", features = ["server", "macros", "transport-io"] }
 rustls = { version = "0.23.49", default-features = false, features = ["std", "tls12", "aws_lc_rs"] }
+schemars = "1.2"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 thiserror = "2.0.21"

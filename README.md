@@ -1,35 +1,37 @@
-# `s247` — Native Rust CLI for Site24x7
+# `s247` — Site24x7 CLI & Local Stdio MCP Server
 
-`s247` is a fast, standalone native Rust CLI for Site24x7 observability, reporting, and AIOps Root Cause Analysis (RCA). It supports multi-DC Zoho OAuth 2.0 authentication (backed by your OS keychain), offline `--mock` fixtures, deterministic latency/SLA math, parallel RCA fan-out, and `table`, `json`, or `csv` output.
+`s247` is a dual-mode native Rust binary that operates both as a fast terminal CLI for Site24x7 and as a local `stdio` Model Context Protocol (MCP) server (`s247 mcp`) for AI assistants such as Claude Code.
 
 ---
 
 ## Overview & Architecture
 
-All subcommands share a single typed Rust core (`src/api/` and `src/auth/`), so live Site24x7 API v2.0 responses and offline `--mock` fixtures flow through the exact same `serde` models, status/period translators, and filtering/sorting/pagination engine:
+Both modes share a single typed Rust core (`src/api/` and `src/auth/`), so live Site24x7 API v2.0 responses and offline `--mock` fixtures flow through the exact same `serde` models, status/period translators, deterministic math (`p50`/`p95`/`p99`/mean + SLA margins), and filtering/sorting/pagination engine:
 
 ```text
            ┌───────────────────────────────────┐
            │        s247 Binary (Rust)         │
            └─────────────────┬─────────────────┘
+             ┌───────────────┴───────────────┐
+             ▼                               ▼
+   Terminal CLI (`src/cli/`)       MCP Server (`src/mcp/`)
+   table | json | csv              rmcp stdio JSON-RPC (21 tools, 26 prompts)
+             └───────────────┬───────────────┘
                              ▼
-                  Terminal CLI (`src/cli/`)
-                 table  |  json  |  csv
-                             ▼
-                Site24x7Service (`src/api/`)
+               Site24x7Service (`src/api/`)
         Live HTTP (Zoho OAuth 2.0) | Offline --mock
 ```
 
 ### Site24x7 Capability Mapping
 
-| Site24x7 Area | CLI Commands |
-| --- | --- |
-| **Monitors** (`#/home/monitors`) | `s247 monitors list`, `get`, `groups` |
-| **Dashboards** (`#/home/dashboards`) | `s247 dashboard overview`, `noc`, `by-group`, `by-type` |
-| **Events** (`#/events`) | `s247 events list`, `alarms`, `outages` |
-| **Reports** (`#/reports/`) | `s247 reports availability`, `performance`, `summary`, `outages`, `logs` |
-| **AIOps RCA** | `s247 rca deps`, `outages`, `alerting`, `activity`, `maintenance`, `automation`, `full` |
-| **Authentication** | `s247 auth login`, `status`, `refresh`, `logout` |
+| Site24x7 Area | CLI Commands | MCP Tools |
+| --- | --- | --- |
+| **Monitors** (`#/home/monitors`) | `s247 monitors list`, `get`, `groups` | `list_monitors`, `get_monitor`, `list_monitor_groups` |
+| **Dashboards** (`#/home/dashboards`) | `s247 dashboard overview`, `noc`, `by-group`, `by-type` | `get_dashboard_overview`, `get_triage_snapshot` |
+| **Events** (`#/events`) | `s247 events list`, `alarms`, `outages` | `list_events`, `get_monitor_timeline` |
+| **Reports** (`#/reports/`) | `s247 reports availability`, `performance`, `summary`, `outages`, `logs` | `get_availability_report`, `get_performance_report`, `get_summary_report`, `get_outages_report`, `get_poll_logs` |
+| **AIOps RCA** | `s247 rca deps`, `outages`, `alerting`, `activity`, `maintenance`, `automation`, `full` | `get_dependency_impact`, `analyze_outage_patterns`, `audit_alerting_config`, `get_change_attribution`, `audit_maintenance_windows`, `audit_it_automation`, `preview_it_automation`, `apply_it_automation`, `run_full_rca` |
+| **Authentication & MCP** | `s247 auth login`, `status`, `verify`, `refresh`, `logout`, `s247 mcp` | — |
 
 ---
 
@@ -39,10 +41,10 @@ Requires Rust **1.88+**.
 
 ```bash
 # Build the optimized release binary
-cargo build --release
+RUSTFLAGS="-C target-cpu=native" cargo build --release
 
 # Or install `s247` globally onto your PATH (~/.cargo/bin/s247)
-cargo install --path .
+RUSTFLAGS="-C target-cpu=native" cargo install --path . --force
 ```
 
 The compiled release binary is written to `./target/release/s247`.
@@ -91,13 +93,14 @@ s247 auth refresh               # Force-refresh the access token
 s247 auth logout                # Remove stored tokens from keyring & fallback file
 ```
 
-- **Resilience & Rate-Limit Protection:** Zoho limits accounts to 20 refresh tokens and 10 active access tokens per refresh token. `s247` caches access tokens locally (single-flight refresh on expiry/HTTP 401), honors HTTP 429 `Retry-After` exponential backoff, and retries idempotent `GET` calls cleanly.
+- **CLI vs. MCP auth behavior:** Running a live CLI command automatically starts the browser OAuth flow if no valid token exists (`interactive = true`). Running `s247 mcp` never opens a browser or blocks waiting for login (`interactive = false`)—if unauthenticated, MCP tools return an actionable error instructing you to run `s247 auth login`.
+- **Resilience & Quota Protection:** Zoho limits accounts to 20 refresh tokens and 10 active access tokens per refresh token. `s247` uses single-flight access-token refresh on expiry/HTTP 401, honors HTTP 429 `Retry-After` backoff, retries idempotent `GET` calls cleanly, and caches hot `/current_status` and `/monitor_groups` responses (45s in-memory + 30s local disk cache unless `--refresh` is set).
 
 ---
 
 ## Offline Testing (`--mock`)
 
-Explore every CLI command immediately without Zoho credentials using `--mock` (or `S247_MOCK=1`):
+Explore every CLI command and MCP tool immediately without Zoho credentials using `--mock` (or `S247_MOCK=1`):
 
 ```bash
 s247 dashboard overview --mock
@@ -117,7 +120,7 @@ Mock fixtures include 12 monitors (`7 Up`, `2 Down`, `1 Trouble`, `1 Critical`, 
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `--format <table\|json\|csv>` | `table` | Output format |
+| `--format <table\|json\|csv>` | `table` | Output format (`json` emits compact JSON when piped unless `--pretty` is set) |
 | `--sort <COLUMN>` | command default | Sort column name |
 | `--desc` | `false` | Sort in descending order |
 | `--columns <COL1,COL2,...>` | command default | Project specific columns (supports aliases like `rt`, `id`) |
@@ -125,14 +128,16 @@ Mock fixtures include 12 monitors (`7 Up`, `2 Down`, `1 Trouble`, `1 Critical`, 
 | `--limit <N>` | `25` | Items per page (`>= 1`) |
 | `--dc <com\|in\|eu\|au\|jp\|cn>` | `com` | Data center override (`S247_DC`) |
 | `--mock` | `false` | Use offline mock fixtures (`S247_MOCK`) |
-| `--refresh` | `false` | Bypass 45s in-memory API cache for fresh live data |
+| `--refresh` | `false` | Bypass local/in-memory API caches for fresh live data |
+| `--pretty` | `false` | Force pretty-printed JSON output even when `stdout` is piped |
 | `-v`, `--verbose` | `false` | Debug logging to `stderr` |
 
 ### Examples
 
 ```bash
-# Monitors: filter failing monitors, project columns, and export CSV
+# Monitors: filter failing monitors, project columns, export CSV, or fetch config only
 s247 monitors list --mock --status down,trouble --columns name,status,rt --format csv
+s247 monitors list --config-only --format json
 
 # Monitors: inspect full configuration + live state by ID or name
 s247 monitors get "Payments Gateway API" --mock
@@ -176,18 +181,67 @@ s247 events list --mock | head -n 5
 
 ---
 
+## Connecting to Claude Code (MCP Server)
+
+`s247 mcp` speaks newline-delimited JSON-RPC 2.0 over `stdin`/`stdout` with all logs isolated to `stderr`.
+
+### 1. Register Live Server
+
+```bash
+claude mcp add --transport stdio s247 -- /absolute/path/to/s247 mcp
+```
+
+### 2. Register Offline Demo Server (`--mock`)
+
+```bash
+claude mcp add --transport stdio s247-demo -- /absolute/path/to/s247 mcp --mock
+```
+
+### 3. Project-Scoped `.mcp.json`
+
+Copy [`.mcp.json.example`](.mcp.json.example) to `.mcp.json` in your repository root:
+
+```json
+{
+  "mcpServers": {
+    "s247": {
+      "command": "s247",
+      "args": ["mcp"],
+      "env": {
+        "S247_DC": "com"
+      }
+    }
+  }
+}
+```
+
+### 4. Claude Code Slash-Command Skills (26 Prompts)
+
+26 pre-built Claude Code skills are checked into `.claude/skills/s247-*/SKILL.md` and mirrored as native MCP prompts on `s247 mcp`:
+
+- **Dashboards:** `/s247-overview`, `/s247-triage`, `/s247-noc`, `/s247-groups`, `/s247-types`
+- **Monitors:** `/s247-monitors`, `/s247-down`, `/s247-slow`, `/s247-monitor`
+- **Events:** `/s247-events`, `/s247-alarms`, `/s247-outages`, `/s247-timeline`
+- **Reports:** `/s247-availability`, `/s247-sla`, `/s247-performance`, `/s247-summary`, `/s247-logs`
+- **AIOps RCA & Help:** `/s247-rca`, `/s247-deps`, `/s247-outage-patterns`, `/s247-alert-audit`, `/s247-activity`, `/s247-maint-audit`, `/s247-automation`, `/s247-help`
+
+---
+
 ## Testing, QA & Benchmarks
 
 ```bash
-# Unit + compiled-binary E2E integration tests
+# Unit + compiled-binary E2E CLI & MCP integration tests
 cargo test
 
-# Live read-only QA across all CLI domains (add --include-write-test to verify create/map/delete)
+# Live read-only QA across CLI domains (add --include-write-test to verify create/map/delete)
 ./scripts/live_qa.sh
 
-# Full 4-pillar CLI accuracy, formatting, edge-case & security validation -> VALIDATION_REPORT.md
+# Full 5-pillar MCP & CLI protocol, accuracy, edge-case & security validation -> VALIDATION_REPORT.md
 ./scripts/validate_all.py
 
-# Binary size, RSS memory, latency & sequential baseline benchmark -> BENCHMARK_REPORT.md
+# Head-to-head MCP benchmark (s247 vs $ZOHO_MCP_URL) -> BENCHMARK_REPORT.md
+./scripts/benchmark_mcp.py --runs 3
+
+# Binary size, RSS memory, startup & CLI latency benchmark
 ./scripts/benchmark_cli.sh --runs 5
 ```

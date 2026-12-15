@@ -220,7 +220,80 @@ run_err_check "error: invalid period" "" reports availability --monitor "$MON_ID
 run_err_check "error: unknown columns flag" "Valid columns:" monitors list --columns nonexistent_col_xyz
 run_err_check "error: reports missing target" "" reports availability
 
-# 8. Optional live write -> map -> verify -> unmap -> delete cycle
+# 8. Live MCP Stdio JSON-RPC Checks
+MCP_OUT=$(mktemp)
+MCP_ERR=$(mktemp)
+MCP_RC=0
+python3 - "$MON_ID" <<'PY' | "$BIN" mcp >"$MCP_OUT" 2>"$MCP_ERR" || MCP_RC=$?
+import json, sys
+mon_id = sys.argv[1]
+msgs = [
+    {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "live_qa", "version": "1.0"}}},
+    {"jsonrpc": "2.0", "method": "notifications/initialized"},
+    {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+    {"jsonrpc": "2.0", "id": 3, "method": "prompts/list", "params": {}},
+    {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "get_triage_snapshot", "arguments": {"limit": 5, "events_limit": 5}}},
+    {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "get_monitor_timeline", "arguments": {"monitor_id": mon_id, "period": "24h", "logs_limit": 3}}},
+    {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "run_full_rca", "arguments": {"monitor_id": mon_id, "days": 30, "activity_hours": 24}}},
+    {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "preview_it_automation", "arguments": {"mode": "create", "destination_monitor_ids": [mon_id], "name": "qa-preview-only", "action_type": "webhook", "config": {"action_url": "https://example.invalid/hook"}}}},
+]
+for m in msgs:
+    print(json.dumps(m))
+PY
+
+if [[ $MCP_RC -ne 0 ]]; then
+  record_fail "mcp stdio session" "exit=$MCP_RC err=$(head -n 2 "$MCP_ERR" | tr '\n' ' ')"
+else
+  MCP_CHECK=$(python3 - "$MCP_OUT" <<'PY'
+import json, sys
+path = sys.argv[1]
+with open(path) as f:
+    lines = [l.strip() for l in f if l.strip()]
+by_id = {}
+for idx, line in enumerate(lines, 1):
+    try:
+        obj = json.loads(line)
+    except Exception as e:
+        print(f"FAIL|non-json stdout line {idx}: {e}")
+        sys.exit(0)
+    if obj.get("jsonrpc") != "2.0":
+        print(f"FAIL|invalid jsonrpc version on line {idx}")
+        sys.exit(0)
+    by_id[obj["id"]] = obj
+
+tools = by_id.get(2, {}).get("result", {}).get("tools", [])
+prompts = by_id.get(3, {}).get("result", {}).get("prompts", [])
+if len(tools) != 21:
+    print(f"FAIL|expected 21 MCP tools, got {len(tools)}")
+    sys.exit(0)
+if len(prompts) != 26:
+    print(f"FAIL|expected 26 MCP prompts, got {len(prompts)}")
+    sys.exit(0)
+
+for tid, name in [(4, "get_triage_snapshot"), (5, "get_monitor_timeline"), (6, "run_full_rca"), (7, "preview_it_automation")]:
+    res = by_id.get(tid, {}).get("result", {})
+    if res.get("isError") is True:
+        txt = (res.get("content") or [{}])[0].get("text", "")
+        print(f"FAIL|{name} returned tool error: {txt[:120]}")
+        sys.exit(0)
+    txt = (res.get("content") or [{}])[0].get("text", "")
+    payload = json.loads(txt)
+    if tid == 7 and payload.get("executed") is not False:
+        print("FAIL|preview_it_automation had executed != false")
+        sys.exit(0)
+
+print(f"PASS|tools={len(tools)} prompts={len(prompts)} calls=4 ok")
+PY
+)
+  if [[ "$MCP_CHECK" == PASS\|* ]]; then
+    record_pass "mcp live stdio json-rpc" "${MCP_CHECK#PASS|}"
+  else
+    record_fail "mcp live stdio json-rpc" "${MCP_CHECK#FAIL|}"
+  fi
+fi
+rm -f "$MCP_OUT" "$MCP_ERR"
+
+# 9. Optional live write -> map -> verify -> unmap -> delete cycle
 if [[ "$INCLUDE_WRITE_TEST" == "true" ]]; then
   UP_URL_JSON=$("$BIN" monitors list --status up --type URL --limit 10 --format json 2>/dev/null || true)
   WRITE_MON_ID=$(python3 -c '

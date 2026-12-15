@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "s247": {
+      "command": "s247",
+      "args": ["mcp"],
+      "env": {
+        "S247_DC": "com"
+      }
+    },
+    "s247-demo": {
+      "command": "s247",
+      "args": ["mcp", "--mock"]
+    }
+  }
+}

@@ -7,8 +7,8 @@ use crate::error::AppError;
 
 use self::args::{Cli, Commands};
 use self::handlers::{
-    build_service, handle_auth, handle_dashboard, handle_events, handle_monitors, handle_rca,
-    handle_reports,
+    build_service, handle_auth, handle_dashboard, handle_events, handle_mcp, handle_monitors,
+    handle_rca, handle_reports,
 };
 
 /// Dispatches the parsed CLI command to its corresponding handler.
@@ -40,6 +40,10 @@ pub async fn dispatch(cli: Cli) -> Result<(), AppError> {
             let config = AppConfig::load(cli.dc)?;
             let service = build_service(&cli, &config, true)?;
             handle_rca(&cli, &service, rca_args).await
+        }
+        Commands::Mcp => {
+            let config = AppConfig::load(cli.dc)?;
+            handle_mcp(&cli, &config).await
         }
     }
 }

@@ -11,13 +11,13 @@ pub enum OutputFormat {
     Csv,
 }
 
-/// Site24x7 terminal CLI (`s247`).
+/// Dual-mode Site24x7 CLI and stdio MCP server (`s247`).
 #[derive(Debug, Parser)]
 #[command(
     name = "s247",
     version,
-    about = "Fast, standalone Site24x7 native Rust CLI",
-    long_about = "Fast, standalone Site24x7 native Rust CLI for dashboards, monitors, events, reports, and AIOps RCA."
+    about = "Dual-mode Site24x7 CLI and local stdio MCP server",
+    long_about = "Dual-mode Site24x7 terminal CLI and local stdio MCP server for dashboards, monitors, events, reports, and AIOps RCA."
 )]
 pub struct Cli {
     /// Output format.
@@ -103,6 +103,9 @@ pub enum Commands {
 
     /// Run AIOps Root Cause Analysis (RCA) analyzers (outages, alerting, maintenance).
     Rca(RcaArgs),
+
+    /// Launch the stdio Model Context Protocol (MCP) server for AI assistants.
+    Mcp,
 }
 
 // ---------------------------------------------------------------------------

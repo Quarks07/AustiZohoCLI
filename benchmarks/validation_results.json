@@ -1,235 +1,256 @@
 {
-  "generated_at": "2026-12-15T07:19:31.694540+00:00",
+  "generated_at": "2026-12-15T10:16:00.527546+00:00",
   "s247_bin": "/Users/austincelestia/.cargo/bin/s247",
-  "live_commands_total": 23,
-  "live_commands_passed": 23,
+  "zoho_cross_check_enabled": false,
+  "mcp_tools_verified": 21,
+  "mcp_tools_passed": 21,
+  "mcp_prompts_ok": 26,
+  "mcp_prompts_total": 26,
   "summary": {
-    "total": 34,
-    "passed": 34,
+    "total": 36,
+    "passed": 36,
     "failed": 0
   },
   "parity_rows": [
     {
       "check": "Fleet Count & Status Parity",
       "s247_val": "total=56 (Up=54, ConfigErr=1, Down=0)",
-      "reference_val": "dashboard=56, by-type sum=56, failing=2",
+      "reference_val": "CLI=56, Triage=56; Zoho MCP not configured",
       "match": true
     },
     {
       "check": "Latency Percentiles (n=46)",
-      "s247_val": "p50=65.5, p95=4379.5, p99=4644.15, mean=807.37",
-      "reference_val": "Python min=4.0, p50=65.5, p95=4379.5, p99=4644.15, mean=807.37",
+      "s247_val": "p50=44.0, p95=3884.0, p99=5613.15, mean=628.61",
+      "reference_val": "Python min=3.0, p50=44.0, p95=3884.0, p99=5613.15, mean=628.61",
       "match": true
     },
     {
       "check": "Group SLA Compliance (77012000000004538, 7d @ 99.9%)",
       "s247_val": "avail=99.973%, breached=False, margin=0.073%",
-      "reference_val": "avail=99.973%, breached=False, margin=0.073%",
+      "reference_val": "avail=99.973%, breached=False, margin=0.073% (independent formula check)",
+      "match": true
+    },
+    {
+      "check": "CLI vs. MCP JSON Parity (monitors + availability + full RCA)",
+      "s247_val": "MCP monitors=56, SLA=99.973%",
+      "reference_val": "CLI monitors=56, SLA=99.973%",
       "match": true
     }
   ],
   "checks": [
     {
-      "pillar": "Pillar 1: Live CLI Matrix & Safety",
-      "name": "live `auth verify`",
+      "pillar": "Pillar 1: Protocol & Schema",
+      "name": "MCP initialize handshake",
       "status": "PASS",
-      "details": "JSON ok (165 bytes)"
+      "details": "protocol=2024-11-05 server=s247"
     },
     {
-      "pillar": "Pillar 1: Live CLI Matrix & Safety",
-      "name": "live `dashboard overview`",
+      "pillar": "Pillar 1: Protocol & Schema",
+      "name": "tools/list schema completeness (21 tools)",
       "status": "PASS",
-      "details": "JSON ok (6541 bytes)"
+      "details": "count=21 unique=21 errors=none"
     },
     {
-      "pillar": "Pillar 1: Live CLI Matrix & Safety",
-      "name": "live `dashboard by-group`",
+      "pillar": "Pillar 1: Protocol & Schema",
+      "name": "Strict MCP annotations audit (20 RO + 1 destructive)",
       "status": "PASS",
-      "details": "JSON ok (2021 bytes)"
+      "details": "errors=all 20 read/preview + 1 mutating annotations compliant"
     },
     {
-      "pillar": "Pillar 1: Live CLI Matrix & Safety",
-      "name": "live `dashboard by-type`",
+      "pillar": "Pillar 1: Protocol & Schema",
+      "name": "All 26 prompts/list + prompts/get validation",
       "status": "PASS",
-      "details": "JSON ok (961 bytes)"
+      "details": "ok=26/26 errors=none"
     },
     {
-      "pillar": "Pillar 1: Live CLI Matrix & Safety",
-      "name": "live `monitors list`",
+      "pillar": "Pillar 1: Protocol & Schema",
+      "name": "Unknown tool + invalid arg type protocol recovery",
       "status": "PASS",
-      "details": "JSON ok (21677 bytes)"
+      "details": "clean JSON-RPC errors returned; persistent session remained healthy (21 tools)"
     },
     {
-      "pillar": "Pillar 1: Live CLI Matrix & Safety",
-      "name": "live `monitors get`",
+      "pillar": "Pillar 2: Live MCP Tools (21/21)",
+      "name": "Tool `list_monitors`",
       "status": "PASS",
-      "details": "JSON ok (1306 bytes)"
+      "details": "valid JSON"
     },
     {
-      "pillar": "Pillar 1: Live CLI Matrix & Safety",
-      "name": "live `monitors groups`",
+      "pillar": "Pillar 2: Live MCP Tools (21/21)",
+      "name": "Tool `get_monitor`",
       "status": "PASS",
-      "details": "JSON ok (176 bytes)"
+      "details": "valid JSON"
     },
     {
-      "pillar": "Pillar 1: Live CLI Matrix & Safety",
-      "name": "live `events list`",
+      "pillar": "Pillar 2: Live MCP Tools (21/21)",
+      "name": "Tool `list_monitor_groups`",
       "status": "PASS",
-      "details": "JSON ok (694 bytes)"
+      "details": "valid JSON"
     },
     {
-      "pillar": "Pillar 1: Live CLI Matrix & Safety",
-      "name": "live `events alarms`",
+      "pillar": "Pillar 2: Live MCP Tools (21/21)",
+      "name": "Tool `get_dashboard_overview`",
       "status": "PASS",
-      "details": "JSON ok (299 bytes)"
+      "details": "valid JSON"
     },
     {
-      "pillar": "Pillar 1: Live CLI Matrix & Safety",
-      "name": "live `events outages`",
+      "pillar": "Pillar 2: Live MCP Tools (21/21)",
+      "name": "Tool `list_events`",
       "status": "PASS",
-      "details": "JSON ok (65 bytes)"
+      "details": "valid JSON"
     },
     {
-      "pillar": "Pillar 1: Live CLI Matrix & Safety",
-      "name": "live `reports availability --monitor`",
+      "pillar": "Pillar 2: Live MCP Tools (21/21)",
+      "name": "Tool `get_availability_report`",
       "status": "PASS",
-      "details": "JSON ok (272 bytes)"
+      "details": "valid JSON"
     },
     {
-      "pillar": "Pillar 1: Live CLI Matrix & Safety",
-      "name": "live `reports availability --group`",
+      "pillar": "Pillar 2: Live MCP Tools (21/21)",
+      "name": "Tool `get_performance_report`",
       "status": "PASS",
-      "details": "JSON ok (269 bytes)"
+      "details": "valid JSON"
     },
     {
-      "pillar": "Pillar 1: Live CLI Matrix & Safety",
-      "name": "live `reports performance`",
+      "pillar": "Pillar 2: Live MCP Tools (21/21)",
+      "name": "Tool `get_summary_report`",
       "status": "PASS",
-      "details": "JSON ok (224 bytes)"
+      "details": "valid JSON"
     },
     {
-      "pillar": "Pillar 1: Live CLI Matrix & Safety",
-      "name": "live `reports summary`",
+      "pillar": "Pillar 2: Live MCP Tools (21/21)",
+      "name": "Tool `get_outages_report`",
       "status": "PASS",
-      "details": "JSON ok (220 bytes)"
+      "details": "valid JSON"
     },
     {
-      "pillar": "Pillar 1: Live CLI Matrix & Safety",
-      "name": "live `reports outages`",
+      "pillar": "Pillar 2: Live MCP Tools (21/21)",
+      "name": "Tool `get_poll_logs`",
       "status": "PASS",
-      "details": "JSON ok (65 bytes)"
+      "details": "valid JSON"
     },
     {
-      "pillar": "Pillar 1: Live CLI Matrix & Safety",
-      "name": "live `reports logs`",
+      "pillar": "Pillar 2: Live MCP Tools (21/21)",
+      "name": "Tool `get_triage_snapshot`",
       "status": "PASS",
-      "details": "JSON ok (963 bytes)"
+      "details": "valid JSON"
     },
     {
-      "pillar": "Pillar 1: Live CLI Matrix & Safety",
-      "name": "live `rca deps`",
+      "pillar": "Pillar 2: Live MCP Tools (21/21)",
+      "name": "Tool `get_monitor_timeline`",
       "status": "PASS",
-      "details": "JSON ok (769 bytes)"
+      "details": "valid JSON"
     },
     {
-      "pillar": "Pillar 1: Live CLI Matrix & Safety",
-      "name": "live `rca outages`",
+      "pillar": "Pillar 2: Live MCP Tools (21/21)",
+      "name": "Tool `analyze_outage_patterns`",
       "status": "PASS",
-      "details": "JSON ok (298 bytes)"
+      "details": "valid JSON"
     },
     {
-      "pillar": "Pillar 1: Live CLI Matrix & Safety",
-      "name": "live `rca alerting`",
+      "pillar": "Pillar 2: Live MCP Tools (21/21)",
+      "name": "Tool `audit_alerting_config`",
       "status": "PASS",
-      "details": "JSON ok (2995 bytes)"
+      "details": "valid JSON"
     },
     {
-      "pillar": "Pillar 1: Live CLI Matrix & Safety",
-      "name": "live `rca activity`",
+      "pillar": "Pillar 2: Live MCP Tools (21/21)",
+      "name": "Tool `audit_maintenance`",
       "status": "PASS",
-      "details": "JSON ok (763 bytes)"
+      "details": "valid JSON"
     },
     {
-      "pillar": "Pillar 1: Live CLI Matrix & Safety",
-      "name": "live `rca maintenance`",
+      "pillar": "Pillar 2: Live MCP Tools (21/21)",
+      "name": "Tool `get_dependency_impact`",
       "status": "PASS",
-      "details": "JSON ok (432 bytes)"
+      "details": "valid JSON"
     },
     {
-      "pillar": "Pillar 1: Live CLI Matrix & Safety",
-      "name": "live `rca automation audit`",
+      "pillar": "Pillar 2: Live MCP Tools (21/21)",
+      "name": "Tool `analyze_activity_changes`",
       "status": "PASS",
-      "details": "JSON ok (1171 bytes)"
+      "details": "valid JSON"
     },
     {
-      "pillar": "Pillar 1: Live CLI Matrix & Safety",
-      "name": "live `rca full`",
+      "pillar": "Pillar 2: Live MCP Tools (21/21)",
+      "name": "Tool `audit_it_automations`",
       "status": "PASS",
-      "details": "JSON ok (6102 bytes)"
+      "details": "valid JSON"
     },
     {
-      "pillar": "Pillar 1: Live CLI Matrix & Safety",
-      "name": "Safety guardrail: `rca automation apply` defaults to dry-run without `--confirm`",
+      "pillar": "Pillar 2: Live MCP Tools (21/21)",
+      "name": "Tool `preview_it_automation`",
       "status": "PASS",
-      "details": "executed=False, dry_run=True"
+      "details": "executed=false, 2 planned"
     },
     {
-      "pillar": "Pillar 1: Live CLI Matrix & Safety",
-      "name": "Safety guardrail: audit confirms 0 dry-run automations persisted",
+      "pillar": "Pillar 2: Live MCP Tools (21/21)",
+      "name": "Tool `run_full_rca`",
       "status": "PASS",
-      "details": "0 unintended automations in Site24x7 account"
+      "details": "valid JSON"
     },
     {
-      "pillar": "Pillar 2: Data Accuracy Audit",
-      "name": "Fleet count, status sum, and by-type parity",
+      "pillar": "Pillar 2: Live MCP Tools (21/21)",
+      "name": "Tool `apply_it_automation` 3-step safety guardrail (0 writes)",
       "status": "PASS",
-      "details": "total=56, up=54, failing=2, by-type=56"
+      "details": "default_executed=False adv_executed=False unchanged_automations=True"
     },
     {
-      "pillar": "Pillar 2: Data Accuracy Audit",
+      "pillar": "Pillar 3: Data Accuracy Parity",
+      "name": "Fleet count & status breakdown parity",
+      "status": "PASS",
+      "details": "total=56, up=54, failing=2 (Zoho MCP not configured)"
+    },
+    {
+      "pillar": "Pillar 3: Data Accuracy Parity",
       "name": "Response-time min/p50/p95/p99/mean independent math audit",
       "status": "PASS",
-      "details": "s247=(65.5/4379.5/4644.15) vs python=(65.5/4379.5/4644.15) tol<=0.5ms"
+      "details": "s247=(44.0/3884.0/5613.15) vs python=(44.0/3884.0/5613.15) tol<=0.5ms"
     },
     {
-      "pillar": "Pillar 2: Data Accuracy Audit",
+      "pillar": "Pillar 3: Data Accuracy Parity",
       "name": "Group SLA breach & margin deterministic math audit",
       "status": "PASS",
-      "details": "avail=99.973% breached=False margin=0.073%"
+      "details": "avail=99.973% breached=False margin=0.073% (independent formula check)"
     },
     {
-      "pillar": "Pillar 3: CLI Contract & Edge Cases",
+      "pillar": "Pillar 3: Data Accuracy Parity",
+      "name": "CLI vs. MCP exact output parity",
+      "status": "PASS",
+      "details": "list_monitors, group availability SLA, and run_full_rca match identically between CLI & MCP"
+    },
+    {
+      "pillar": "Pillar 4: CLI Contract & Edge Cases",
       "name": "JSON stdout cleanliness (zero ANSI/logs across 6 live commands)",
       "status": "PASS",
       "details": "errors=6/6 strict valid JSON"
     },
     {
-      "pillar": "Pillar 3: CLI Contract & Edge Cases",
+      "pillar": "Pillar 4: CLI Contract & Edge Cases",
       "name": "CSV RFC-4180 structural integrity (4 commands)",
       "status": "PASS",
       "details": "errors=4/4 uniform header & row width"
     },
     {
-      "pillar": "Pillar 3: CLI Contract & Edge Cases",
+      "pillar": "Pillar 4: CLI Contract & Edge Cases",
       "name": "Pagination disjointness & name asc/desc sort invariants",
       "status": "PASS",
       "details": "p1=5 p2=5 disjoint=True sorted_n=56"
     },
     {
-      "pillar": "Pillar 3: CLI Contract & Edge Cases",
+      "pillar": "Pillar 4: CLI Contract & Edge Cases",
       "name": "Adversarial edge-case inputs (7 cases, non-zero exit, 0 panics)",
       "status": "PASS",
       "details": "errors=7/7 clean non-zero exits with 0 panics"
     },
     {
-      "pillar": "Pillar 3: CLI Contract & Edge Cases",
+      "pillar": "Pillar 4: CLI Contract & Edge Cases",
       "name": "Offline --mock mode suite across 5 domains",
       "status": "PASS",
       "details": "errors=5/5 mock JSON passes"
     },
     {
-      "pillar": "Pillar 4: Security & Hygiene",
-      "name": "Zero secrets or OAuth tokens leaked in CLI outputs & repo reports",
+      "pillar": "Pillar 5: Security & Hygiene",
+      "name": "Zero secrets/tokens/raw URLs in CLI/MCP outputs & repo reports",
       "status": "PASS",
       "details": "findings=0 leaks across captures & reports"
     }

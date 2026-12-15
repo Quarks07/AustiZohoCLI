@@ -49,6 +49,12 @@ pub fn build_service(
     }
 }
 
+/// Launches the stdio MCP server (strictly non-interactive auth in live mode).
+pub async fn handle_mcp(cli: &Cli, config: &AppConfig) -> Result<(), AppError> {
+    let service = build_service(cli, config, false)?;
+    crate::mcp::run_stdio_server(service).await
+}
+
 // ---------------------------------------------------------------------------
 // auth handlers
 // ---------------------------------------------------------------------------

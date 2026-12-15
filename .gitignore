@@ -4,6 +4,7 @@ Cargo.lock.bak
 .env.*
 config.toml
 tokens.json
+.mcp.json
 .DS_Store
 *.swp
 *.swo
