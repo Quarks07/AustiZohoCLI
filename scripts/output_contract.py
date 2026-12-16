@@ -180,7 +180,14 @@ def cli_cases() -> List[Tuple[str, List[str], bool]]:
         out.append((f"help/{'_'.join(path)}", path + ["--help"], False))
     for argv in TTY_CASES if os.name != "nt" else []:
         out.append((f"tty/{'_'.join(a.strip('-') for a in argv)}", argv, True))
-    return out
+    # Windows and macOS file systems ignore case: give case-only twins a distinct name.
+    seen: Dict[str, int] = {}
+    unique: List[Tuple[str, List[str], bool]] = []
+    for name, argv, tty in out:
+        n = seen.get(name.lower(), 0)
+        seen[name.lower()] = n + 1
+        unique.append((name if n == 0 else f"{name}~{n}", argv, tty))
+    return unique
 
 
 # ---------------------------------------------------------------- MCP cases
