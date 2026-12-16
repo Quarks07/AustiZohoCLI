@@ -119,6 +119,13 @@ OFFLINE: List[List[str]] = [
     ["ops", "describe", "does.not.exist"],
     ["network", "list-ops"],
     ["tickets", "list-ops"],
+    ["ops", "search", "Monitor STATUS", "--domain", "CORE"],
+    ["ops", "search", "café ü"],
+    ["ops", "list", "--domain", "crud", "--method", "post", "--page", "2", "--limit", "3"],
+    ["ops", "list", "--reads-only", "--page", "999"],
+    ["ops", "describe", "NETWORK.DEVICE_LIST.LIST"],
+    ["ops", "domains", "--page", "2", "--limit", "5"],
+    ["ops", "list", "--domain", "network", "--columns", "id,scopes,write", "--limit", "3"],
 ]
 
 SINGLE: List[Tuple[str, List[str]]] = [
@@ -224,6 +231,34 @@ MCP_TOOL_CALLS: List[Tuple[str, Dict]] = [
     ("execute_site24x7_api", {"operation_id": "network.device_list.list"}),
     ("execute_site24x7_api", {"operation_id": "core.monitors.suspend", "path_params": {"monitor_id": MON}}),
     ("no_such_tool", {}),
+    # Lenient param parsing and its exact error text.
+    ("list_monitors", {"limit": "5"}),
+    ("list_monitors", {"limit": -1}),
+    ("list_monitors", {"limit": 1.5}),
+    ("list_monitors", {"limit": "abc"}),
+    ("list_monitors", {"limit": [1]}),
+    ("list_monitors", {"statuses": "Down, Trouble"}),
+    ("list_monitors", {"statuses": [1]}),
+    ("list_monitors", {"statuses": {"a": 1}}),
+    ("list_monitors", {"desc": "yes"}),
+    ("list_monitors", {"desc": "Maybe"}),
+    ("list_monitors", {"desc": 3}),
+    ("list_monitors", {"search": 42}),
+    ("list_monitors", {"search": [1, 2]}),
+    ("list_monitors", {"offset": None, "search": "  "}),
+    ("get_availability_report", {"monitor_id": MON, "sla_target": "99.5%"}),
+    ("get_availability_report", {"monitor_id": MON, "sla_target": "x"}),
+    ("get_availability_report", {"monitor_id": MON, "sla_target": True}),
+    ("discover_site24x7_apis", {"domain": "NETWORK"}),
+    ("discover_site24x7_apis", {"domain": "Core", "query": "Monitor"}),
+    ("discover_site24x7_apis", {"domain": "network", "operation_id": "device_list.list"}),
+    ("discover_site24x7_apis", {"domain": "Network", "operation_id": "DEVICE_LIST.LIST"}),
+    ("discover_site24x7_apis", {"domain": "core", "method": "post", "limit": 3}),
+    ("discover_site24x7_apis", {"limit": 0}),
+    ("discover_site24x7_apis", {"limit": 1000, "query": "list"}),
+    ("discover_site24x7_apis", {"query": "café mönitor statuses"}),
+    ("discover_site24x7_apis", {"query": "!!!"}),
+    ("execute_site24x7_api", {"operation_id": "nope.nope"}),
 ]
 
 MCP_PROMPTS: List[Tuple[str, Dict]] = [
