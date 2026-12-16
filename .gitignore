@@ -10,3 +10,5 @@ tokens.json
 *.swo
 site_*.json
 .tmp-specs/
+!.cargo/config.toml
+target-*/

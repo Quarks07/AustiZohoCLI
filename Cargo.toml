@@ -5,7 +5,7 @@ edition = "2024"
 description = "Dual-mode Site24x7 CLI and local stdio MCP server"
 
 [profile.release]
-opt-level = 3
+opt-level = "s"
 lto = "fat"
 codegen-units = 1
 panic = "abort"
@@ -17,7 +17,6 @@ bench-fixtures = []
 
 [dependencies]
 anyhow = "1.0.105"
-axum = "0.8.9"
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "serde"] }
 clap = { version = "4.6.10", features = ["derive", "env"] }
 comfy-table = "8.0.1"
@@ -25,18 +24,18 @@ csv = "1.4.0"
 directories = "6.0.0"
 flate2 = "1.1.11"
 keyring = "4.2.0"
-mimalloc = { version = "0.1.52", default-features = false }
+mimalloc = { version = "0.1.52", default-features = false, features = ["no_thp"] }
 open = "5.4.5"
-reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "http2", "gzip", "brotli", "form"] }
-rmcp = { version = "3.12.1", features = ["server", "macros", "transport-io"] }
-rustls = { version = "0.23.49", default-features = false, features = ["std", "tls12", "aws_lc_rs"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "http2", "gzip", "brotli", "form"] }
+rmcp = { version = "3.12.1", default-features = false, features = ["server", "macros", "transport-io"] }
+rustls = { version = "0.23.49", default-features = false, features = ["std", "tls12", "ring"] }
 schemars = "1.2"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["raw_value"] }
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["rt", "macros", "net", "io-util", "time", "sync", "signal"] }
 toml = "1.2.3"
-tracing = "0.1.44"
+tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 url = "2.5.9"
 webpki-roots = "1.0.12"
@@ -44,3 +43,6 @@ webpki-roots = "1.0.12"
 [build-dependencies]
 flate2 = "1.1.11"
 serde_json = "1.0.157"
+
+[dev-dependencies]
+axum = "0.8.9"

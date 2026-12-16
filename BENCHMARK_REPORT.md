@@ -99,3 +99,31 @@
 # Head-to-head comparison against remote Zoho MCP
 ZOHO_MCP_URL="https://<zoho-mcp-host>/<redacted>" ./scripts/benchmark_mcp.py --runs 5
 ```
+
+---
+
+## Ultra memory pass (Stream A, Linux x86_64)
+
+Measured on Linux x86_64 (`quarks-nas`, 8 cores, load average ~4.5 during final run) with `python3 scripts/output_contract.py bench <bin> --runs 30`. Raw results: [benchmarks/perf_ultra.json](benchmarks/perf_ultra.json) (baseline: master `6450e4a`, `.hymenter/perf/baseline-bench.json`). All 866 output-contract artifacts remained byte-identical (`PASS: 866/866 artifacts byte-identical`).
+
+Changes in this pass: dropped `axum` from runtime (replaced OAuth loopback callback with minimal `tokio` HTTP/1.1 handler), switched `rustls` crypto provider from `aws-lc-rs` to `ring` (`reqwest` `rustls-no-provider`), skipped `EnvFilter` directive parsing when `RUST_LOG` is unset, trimmed unused `rmcp` and `tracing` default features, enabled `mimalloc` `no_thp` plus `mi_option_set` low-footprint settings (`arena_eager_commit=0`, `purge_delay=0`, `arena_reserve=16 MiB`, `allow_thp=0`), switched `[profile.release]` to `opt-level = "s"`, added Linux-GNU-only RELR linking (`-Wl,-z,pack-relative-relocs` in `.cargo/config.toml`), and built the final binary via `./scripts/build_pgo.sh` (3-step LLVM PGO + `-C target-cpu=native` + RELR).
+
+- **Binary size (Linux x86_64, stripped):** `17,938,952` bytes -> **`10,119,120` bytes** (`-43.6%`) with `./scripts/build_pgo.sh` (plain `cargo build --release` without PGO is **`9,605,008` bytes**, `-46.5%`).
+
+| Case | Baseline p50 (ms) | Final p50 (ms) | Delta | Baseline max RSS (KB) | Final max RSS (KB) | Delta |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `help` | 2.135 | 1.870 | -12.4% | 12,580 | 5,900 | -53.1% |
+| `version` | 2.120 | 1.723 | -18.7% | 12,328 | 5,436 | -55.9% |
+| `dashboard_overview_mock` | 2.655 | 2.166 | -18.4% | 17,516 | 6,272 | -64.2% |
+| `dashboard_overview_mock_json` | 2.756 | 2.132 | -22.6% | 17,404 | 6,140 | -64.7% |
+| `monitors_list_mock_json` | 2.760 | 2.783 | +0.8% | 19,252 | 6,196 | -67.8% |
+| `events_list_mock` | 2.707 | 2.299 | -15.1% | 19,128 | 6,652 | -65.2% |
+| `rca_full_mock` | 2.904 | 2.749 | -5.3% | 18,124 | 7,136 | -60.6% |
+| `security_posture_mock_json` | 2.337 | 2.089 | -10.6% | 16,764 | 6,368 | -62.0% |
+| `ops_domains` | 5.275 | 4.089 | -22.5% | 22,728 | 6,620 | -70.9% |
+| `ops_search` | 5.139 | 4.024 | -21.7% | 22,752 | 6,916 | -69.6% |
+| `ops_describe` | 4.806 | 3.718 | -22.6% | 22,728 | 7,176 | -68.4% |
+| `ops_list_all_json` | 4.746 | 4.306 | -9.3% | 20,860 | 6,840 | -67.2% |
+| `mcp_session_mock` | 12.460 | 11.233 | -9.8% | 31,880 | 11,940 | -62.5% |
+
+*Note: Table 1–4 above remain the original macOS arm64 live/mock measurements. In a back-to-back run against `.hymenter/perf/baseline-s247` in the same load window, `monitors_list_mock_json` p50 improved from `3.073` ms to `2.783` ms (`-9.4%`).*

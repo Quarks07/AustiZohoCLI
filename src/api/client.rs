@@ -220,7 +220,10 @@ pub fn build_http_client() -> Result<reqwest::Client, AppError> {
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
 
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    // rustls 0.23.48+ deprecates `ring::default_provider` for lacking post-quantum key exchange;
+    // W-A3 evaluates `ring` to drop `aws-lc-sys` from the binary.
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
     let mut tls = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|e| AppError::Config(format!("TLS config init failed: {e}")))?
