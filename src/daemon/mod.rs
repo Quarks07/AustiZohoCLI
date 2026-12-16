@@ -241,7 +241,7 @@ pub async fn start_daemon_detached(
     #[cfg(not(unix))]
     {
         let _ = (idle_timeout_secs, dc_override);
-        return Err(AppError::Other(anyhow::anyhow!(UNSUPPORTED_PLATFORM_MSG)));
+        Err(AppError::Other(anyhow::anyhow!(UNSUPPORTED_PLATFORM_MSG)))
     }
     #[cfg(unix)]
     start_daemon_detached_unix(idle_timeout_secs, dc_override).await
@@ -347,7 +347,7 @@ pub async fn run_daemon_foreground(
     #[cfg(not(unix))]
     {
         let _ = (idle_timeout_secs, dc_override);
-        return Err(AppError::Other(anyhow::anyhow!(UNSUPPORTED_PLATFORM_MSG)));
+        Err(AppError::Other(anyhow::anyhow!(UNSUPPORTED_PLATFORM_MSG)))
     }
     #[cfg(unix)]
     run_daemon_foreground_unix(idle_timeout_secs, dc_override).await

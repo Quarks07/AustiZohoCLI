@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -16,7 +16,7 @@ use crate::api::{
     StatusDashboardRecord, SummaryReport, TagRecord, UserRecord,
 };
 use crate::auth::{AuthManager, AuthStatus};
-use crate::catalog::{catalog, default_list_operation, filter_operations, find_operation};
+use crate::catalog::{default_list_operation, filter_operations, find_operation};
 use crate::config::{AppConfig, DataCenter};
 use crate::error::AppError;
 
@@ -35,8 +35,8 @@ use super::format::{
     write_stdout_line,
 };
 use super::ops_format::{
-    OpsDomainRow, OpsSummaryRow, print_catalog_run_result, print_ops_describe, print_ops_domains,
-    print_ops_list,
+    OpsDomainRow, OpsSummaryRowRef, build_ops_domain_rows, print_catalog_run_result,
+    print_ops_describe, print_ops_domains, print_ops_list_from_catalog,
 };
 use super::phase1_format::{
     print_anomaly_count, print_anomaly_list, print_brand_reputation_report,
@@ -1153,30 +1153,12 @@ pub async fn handle_ops(
     match &args.command {
         OpsCommands::Domains => {
             resolve_columns::<OpsDomainRow>(cols.as_deref())?;
-            let cat = catalog();
-            let mut rows = Vec::new();
-            for (domain, total) in &cat.domains {
-                let ops = filter_operations(Some(domain), None, false, false, None);
-                let write_ops = ops.iter().filter(|op| op.is_write).count();
-                let read_ops = ops.len().saturating_sub(write_ops);
-                let scopes: BTreeSet<&str> = ops
-                    .iter()
-                    .map(|op| op.account_requirement.as_str())
-                    .collect();
-                let account_scope = scopes.into_iter().collect::<Vec<_>>().join(", ");
-                rows.push(OpsDomainRow {
-                    domain: domain.clone(),
-                    total_ops: *total,
-                    read_ops,
-                    write_ops,
-                    account_scope,
-                });
-            }
+            let rows = build_ops_domain_rows();
             let paged = paginate(rows, cli.page, cli.limit);
             print_ops_domains(&paged, cli.format, cols.as_deref())
         }
         OpsCommands::List(list_args) => {
-            resolve_columns::<OpsSummaryRow>(cols.as_deref())?;
+            resolve_columns::<OpsSummaryRowRef>(cols.as_deref())?;
             let ops = filter_operations(
                 list_args.domain.as_deref(),
                 list_args.method.as_deref(),
@@ -1184,12 +1166,10 @@ pub async fn handle_ops(
                 list_args.reads_only,
                 None,
             );
-            let rows: Vec<OpsSummaryRow> = ops.into_iter().map(OpsSummaryRow::from).collect();
-            let paged = paginate(rows, cli.page, cli.limit);
-            print_ops_list(&paged, cli.format, cols.as_deref())
+            print_ops_list_from_catalog(ops, cli.page, cli.limit, cli.format, cols.as_deref())
         }
         OpsCommands::Search(search_args) => {
-            resolve_columns::<OpsSummaryRow>(cols.as_deref())?;
+            resolve_columns::<OpsSummaryRowRef>(cols.as_deref())?;
             let ops = filter_operations(
                 search_args.domain.as_deref(),
                 None,
@@ -1197,9 +1177,7 @@ pub async fn handle_ops(
                 false,
                 Some(&search_args.query),
             );
-            let rows: Vec<OpsSummaryRow> = ops.into_iter().map(OpsSummaryRow::from).collect();
-            let paged = paginate(rows, cli.page, cli.limit);
-            print_ops_list(&paged, cli.format, cols.as_deref())
+            print_ops_list_from_catalog(ops, cli.page, cli.limit, cli.format, cols.as_deref())
         }
         OpsCommands::Describe(desc_args) => {
             let op = find_operation(&desc_args.operation_id, None).ok_or_else(|| {
@@ -1243,11 +1221,9 @@ pub async fn handle_domain_ops(
             print_catalog_run_result(&res, cli.format)
         }
         DomainOpsCommands::ListOps => {
-            resolve_columns::<OpsSummaryRow>(cols.as_deref())?;
+            resolve_columns::<OpsSummaryRowRef>(cols.as_deref())?;
             let ops = filter_operations(Some(domain), None, false, false, None);
-            let rows: Vec<OpsSummaryRow> = ops.into_iter().map(OpsSummaryRow::from).collect();
-            let paged = paginate(rows, cli.page, cli.limit);
-            print_ops_list(&paged, cli.format, cols.as_deref())
+            print_ops_list_from_catalog(ops, cli.page, cli.limit, cli.format, cols.as_deref())
         }
         DomainOpsCommands::Run(run_args) => {
             execute_ops_run(cli, service, Some(domain), run_args).await

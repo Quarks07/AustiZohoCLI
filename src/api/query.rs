@@ -224,6 +224,101 @@ pub(crate) fn score_tokenized_match(
     (exact, exact_tok_hits, primary_hits, total_hits)
 }
 
+#[inline]
+fn contains_ascii_ci(haystack: &str, needle_lc: &str) -> bool {
+    let nb = needle_lc.as_bytes();
+    if nb.is_empty() {
+        return true;
+    }
+    let hb = haystack.as_bytes();
+    let nlen = nb.len();
+    if nlen > hb.len() {
+        return false;
+    }
+    let first_lo = nb[0];
+    let first_hi = first_lo.to_ascii_uppercase();
+    let rest = &nb[1..];
+    let limit = hb.len() - nlen;
+    let mut i = 0;
+    if first_lo == first_hi {
+        while i <= limit {
+            if hb[i] == first_lo
+                && (rest.is_empty() || hb[i + 1..i + nlen].eq_ignore_ascii_case(rest))
+            {
+                return true;
+            }
+            i += 1;
+        }
+    } else {
+        while i <= limit {
+            let b = hb[i];
+            if (b == first_lo || b == first_hi)
+                && (rest.is_empty() || hb[i + 1..i + nlen].eq_ignore_ascii_case(rest))
+            {
+                return true;
+            }
+            i += 1;
+        }
+    }
+    false
+}
+
+#[inline]
+fn slice_matches_exact_ci(slice: &[&str], tok_lc: &str) -> bool {
+    if tok_lc.len() <= 2 {
+        slice.iter().any(|h| {
+            h.split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|w| !w.is_empty() && w.eq_ignore_ascii_case(tok_lc))
+        })
+    } else {
+        slice.iter().any(|h| contains_ascii_ci(h, tok_lc))
+    }
+}
+
+#[inline]
+fn slice_matches_stemmed_ci(slice: &[&str], tok_lc: &str) -> bool {
+    if tok_lc.len() >= 5 && tok_lc.ends_with('s') {
+        let singular = &tok_lc[..tok_lc.len() - 1];
+        slice.iter().any(|h| contains_ascii_ci(h, singular))
+    } else {
+        false
+    }
+}
+
+/// Zero-allocation ASCII case-insensitive scorer for catalog search against static strings.
+/// `raw_query_lc` and every element of `tokens_lc` must already be ASCII-lowercased.
+pub(crate) fn score_tokenized_match_ci(
+    haystacks: &[&str],
+    primary_count: usize,
+    raw_query_lc: &str,
+    tokens_lc: &[String],
+) -> SearchScore {
+    let exact = haystacks.iter().any(|h| contains_ascii_ci(h, raw_query_lc));
+    let primary = &haystacks[..primary_count.min(haystacks.len())];
+    let mut exact_tok_hits = 0usize;
+    let mut primary_hits = 0usize;
+    let mut total_hits = 0usize;
+
+    for tok in tokens_lc {
+        let pri_exact = slice_matches_exact_ci(primary, tok);
+        let any_exact = pri_exact || slice_matches_exact_ci(haystacks, tok);
+        let pri_stem = !pri_exact && slice_matches_stemmed_ci(primary, tok);
+        let any_stem = !any_exact && (pri_stem || slice_matches_stemmed_ci(haystacks, tok));
+
+        if any_exact {
+            exact_tok_hits += 1;
+        }
+        if pri_exact || pri_stem {
+            primary_hits += 1;
+        }
+        if any_exact || any_stem {
+            total_hits += 1;
+        }
+    }
+
+    (exact, exact_tok_hits, primary_hits, total_hits)
+}
+
 pub fn filter_monitors(items: Vec<MonitorRecord>, filter: &MonitorFilter) -> Vec<MonitorRecord> {
     let type_filter = filter
         .monitor_type
