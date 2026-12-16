@@ -2,11 +2,47 @@ use crate::error::AppError;
 
 /// Routes a Site24x7 API path (stripped of `/api` prefix, with or without query string)
 /// to an embedded Site24x7 v2.0 JSON envelope fixture.
+/// Benchmark-only hook (cargo feature `bench-fixtures`, never in release builds): when
+/// `S247_BENCH_FIXTURE_DIR` is set, `/current_status`, `/monitors`, and `/monitor_groups`
+/// mock responses are read from `<dir>/<name>.json` so large-account scaling can be measured
+/// offline. Each file is read once per process and kept for its lifetime.
+#[cfg(feature = "bench-fixtures")]
+fn bench_fixture_override(normalized: &str) -> Option<&'static str> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+
+    static LOADED: OnceLock<Mutex<HashMap<&'static str, &'static str>>> = OnceLock::new();
+    let name = match normalized {
+        "/current_status" => "current_status",
+        "/monitors" => "monitors",
+        "/monitor_groups" => "monitor_groups",
+        _ => return None,
+    };
+    let dir = std::env::var_os("S247_BENCH_FIXTURE_DIR")?;
+    let mut map = LOADED
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .ok()?;
+    if let Some(body) = map.get(name) {
+        return Some(body);
+    }
+    let raw =
+        std::fs::read_to_string(std::path::Path::new(&dir).join(format!("{name}.json"))).ok()?;
+    let body: &'static str = Box::leak(raw.into_boxed_str());
+    map.insert(name, body);
+    Some(body)
+}
+
 pub fn response_for_path(path: &str) -> Result<&'static str, AppError> {
     let mut split = path.splitn(2, '?');
     let normalized = split.next().unwrap_or(path).trim_end_matches('/');
     let query = split.next().unwrap_or("");
     let is_long_window = query.contains("period=5") || query.contains("period=25");
+
+    #[cfg(feature = "bench-fixtures")]
+    if let Some(body) = bench_fixture_override(normalized) {
+        return Ok(body);
+    }
 
     match normalized {
         "/current_status" => Ok(CURRENT_STATUS_JSON),

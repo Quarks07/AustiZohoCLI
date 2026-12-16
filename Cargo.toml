@@ -11,6 +11,10 @@ codegen-units = 1
 panic = "abort"
 strip = true
 
+[features]
+# Benchmark-only: lets mock mode load large generated fixtures (see src/api/mock_data.rs).
+bench-fixtures = []
+
 [dependencies]
 anyhow = "1.0.105"
 axum = "0.8.9"
