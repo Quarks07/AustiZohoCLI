@@ -1,7 +1,8 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, RwLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, Utc};
 use directories::{BaseDirs, ProjectDirs};
@@ -9,10 +10,11 @@ use reqwest::header::{CONTENT_TYPE, HeaderMap, RETRY_AFTER};
 use reqwest::{Method, StatusCode};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 
 use crate::api::mock_data;
-use crate::api::models::{ApiEnvelope, RawMonitorConfig};
-use crate::auth::AuthManager;
+use crate::api::models::RawMonitorConfig;
+use crate::auth::{AuthManager, ValidToken};
 use crate::config::write_secret_file;
 use crate::error::AppError;
 
@@ -55,19 +57,157 @@ struct MemoryMonitorsCache {
     monitors: Vec<RawMonitorConfig>,
 }
 
+#[derive(Debug, Clone)]
+struct CachedRawGet {
+    outcome: Result<(u16, String), CoalescedError>,
+    inserted_at: Instant,
+}
+
+#[derive(Debug, Clone)]
+enum CoalescedError {
+    NotAuthenticated,
+    ResourceNotFound(String),
+    RateLimited(String),
+    HttpStatus { status: u16, body: String },
+    Message(String),
+}
+
+impl CoalescedError {
+    fn from_app(err: &AppError) -> Self {
+        match err {
+            AppError::NotAuthenticated => Self::NotAuthenticated,
+            AppError::ResourceNotFound(m) => Self::ResourceNotFound(m.clone()),
+            AppError::RateLimited(m) => Self::RateLimited(m.clone()),
+            AppError::HttpStatus { status, body } => Self::HttpStatus {
+                status: *status,
+                body: body.clone(),
+            },
+            other => Self::Message(other.to_string()),
+        }
+    }
+
+    fn to_app_error(&self) -> AppError {
+        match self {
+            Self::NotAuthenticated => AppError::NotAuthenticated,
+            Self::ResourceNotFound(m) => AppError::ResourceNotFound(m.clone()),
+            Self::RateLimited(m) => AppError::RateLimited(m.clone()),
+            Self::HttpStatus { status, body } => AppError::HttpStatus {
+                status: *status,
+                body: body.clone(),
+            },
+            Self::Message(m) => AppError::Other(anyhow::anyhow!("{m}")),
+        }
+    }
+}
+
+type InflightSender = tokio::sync::watch::Sender<Option<Result<(u16, String), CoalescedError>>>;
+type InflightReceiver = tokio::sync::watch::Receiver<Option<Result<(u16, String), CoalescedError>>>;
+
+#[derive(Default)]
+struct ResponseCache {
+    ttl: RwLock<Option<Duration>>,
+    entries: tokio::sync::RwLock<HashMap<String, CachedRawGet>>,
+    inflight: tokio::sync::Mutex<HashMap<String, InflightReceiver>>,
+}
+
+impl ResponseCache {
+    fn set_ttl(&self, ttl: Option<Duration>) {
+        if let Ok(mut guard) = self.ttl.write() {
+            *guard = ttl;
+        }
+    }
+
+    fn ttl(&self) -> Option<Duration> {
+        self.ttl.read().ok().and_then(|g| *g)
+    }
+
+    async fn get_fresh(&self, key: &str) -> Option<Result<(u16, String), CoalescedError>> {
+        let ttl = self.ttl()?;
+        let guard = self.entries.read().await;
+        let entry = guard.get(key)?;
+        if entry.inserted_at.elapsed() < ttl {
+            Some(entry.outcome.clone())
+        } else {
+            None
+        }
+    }
+
+    async fn put_outcome(&self, key: String, outcome: Result<(u16, String), CoalescedError>) {
+        if self.ttl().is_none() {
+            return;
+        }
+        let cacheable = match &outcome {
+            Ok((st, _)) => (200..300).contains(st),
+            Err(CoalescedError::ResourceNotFound(_)) | Err(CoalescedError::RateLimited(_)) => true,
+            Err(CoalescedError::HttpStatus { status, .. }) => matches!(status, 400 | 404 | 429),
+            Err(_) => false,
+        };
+        if !cacheable {
+            return;
+        }
+        let mut guard = self.entries.write().await;
+        guard.insert(
+            key,
+            CachedRawGet {
+                outcome,
+                inserted_at: Instant::now(),
+            },
+        );
+    }
+
+    async fn remove(&self, key: &str) {
+        let mut guard = self.entries.write().await;
+        guard.remove(key);
+    }
+
+    async fn clear(&self) {
+        let mut guard = self.entries.write().await;
+        guard.clear();
+    }
+
+    async fn len(&self) -> usize {
+        let Some(ttl) = self.ttl() else {
+            return 0;
+        };
+        let guard = self.entries.read().await;
+        guard
+            .values()
+            .filter(|e| e.inserted_at.elapsed() < ttl)
+            .count()
+    }
+}
+
+struct InflightCleanup {
+    cache: Arc<ResponseCache>,
+    key: String,
+    active: bool,
+}
+
+impl Drop for InflightCleanup {
+    fn drop(&mut self) {
+        if self.active
+            && let Ok(mut guard) = self.cache.inflight.try_lock()
+        {
+            guard.remove(&self.key);
+        }
+    }
+}
+
 /// Quota-conscious Site24x7 API v2.0 client supporting both Live OAuth calls and offline Mock fixtures.
 #[derive(Clone)]
 pub struct Site24x7Client {
     mode: BackendMode,
     memory_cache: Arc<RwLock<Option<MemoryMonitorsCache>>>,
+    response_cache: Arc<ResponseCache>,
     disk_cache_path: Option<PathBuf>,
     disk_cache_dir: Option<PathBuf>,
     bypass_disk_cache: bool,
+    daemon_proxy_enabled: bool,
     retry_base_delay: Duration,
 }
 
 /// Builds a shared `reqwest::Client` using `rustls` + embedded `webpki-roots` (skipping OS
-/// Keychain root-cert scans on startup), HTTP/2 ALPN multiplexing, `gzip`/`brotli`, and `tcp_nodelay`.
+/// Keychain root-cert scans on startup), HTTP/2 ALPN + adaptive window, `gzip`/`brotli`, and `tcp_nodelay`.
 pub fn build_http_client() -> Result<reqwest::Client, AppError> {
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
@@ -84,6 +224,7 @@ pub fn build_http_client() -> Result<reqwest::Client, AppError> {
         .tls_backend_preconfigured(tls)
         .user_agent(concat!("s247/", env!("CARGO_PKG_VERSION")))
         .tcp_nodelay(true)
+        .http2_adaptive_window(true)
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(30))
         .pool_idle_timeout(Duration::from_secs(90))
@@ -91,11 +232,42 @@ pub fn build_http_client() -> Result<reqwest::Client, AppError> {
         .build()?)
 }
 
-fn default_cache_dir() -> Option<PathBuf> {
+pub(crate) fn default_cache_dir() -> Option<PathBuf> {
     if let Some(base) = BaseDirs::new() {
         return Some(base.home_dir().join(".cache").join("s247"));
     }
     ProjectDirs::from("com", "s247", "s247").map(|dirs| dirs.cache_dir().to_path_buf())
+}
+
+pub(crate) fn cache_scope_slug_for_base(base_url: &str) -> String {
+    base_url
+        .trim_end_matches('/')
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect()
+}
+
+pub(crate) fn read_fleet_disk_cache_at<T: DeserializeOwned>(
+    dir: &Path,
+    slug: &str,
+    key: &str,
+    ttl_secs: u64,
+) -> Option<(T, DateTime<Utc>)> {
+    let path = dir.join(format!("{key}_{slug}.json"));
+    let raw = fs::read(path).ok()?;
+    let parsed: DiskFleetCache<T> = serde_json::from_slice(&raw).ok()?;
+    let now = unix_now_secs();
+    if now.saturating_sub(parsed.cached_at_unix_secs) < ttl_secs {
+        Some((parsed.payload, parsed.fetched_at))
+    } else {
+        None
+    }
+}
+
+pub(crate) fn read_monitors_disk_cache_at(cache_path: &Path) -> Option<Vec<RawMonitorConfig>> {
+    read_disk_cache(cache_path, unix_now_secs())
 }
 
 impl Site24x7Client {
@@ -118,9 +290,11 @@ impl Site24x7Client {
                 http: Arc::new(OnceLock::new()),
             },
             memory_cache: Arc::new(RwLock::new(None)),
+            response_cache: Arc::new(ResponseCache::default()),
             disk_cache_path,
             disk_cache_dir,
             bypass_disk_cache: false,
+            daemon_proxy_enabled: true,
             retry_base_delay: Duration::from_millis(DEFAULT_RETRY_BASE_MS),
         })
     }
@@ -144,9 +318,11 @@ impl Site24x7Client {
                 http: Arc::new(OnceLock::new()),
             },
             memory_cache: Arc::new(RwLock::new(None)),
+            response_cache: Arc::new(ResponseCache::default()),
             disk_cache_path,
             disk_cache_dir,
             bypass_disk_cache: false,
+            daemon_proxy_enabled: false,
             retry_base_delay: Duration::from_millis(DEFAULT_RETRY_BASE_MS),
         })
     }
@@ -156,9 +332,11 @@ impl Site24x7Client {
         Self {
             mode: BackendMode::Mock,
             memory_cache: Arc::new(RwLock::new(None)),
+            response_cache: Arc::new(ResponseCache::default()),
             disk_cache_path: None,
             disk_cache_dir: None,
             bypass_disk_cache: false,
+            daemon_proxy_enabled: false,
             retry_base_delay: Duration::from_millis(DEFAULT_RETRY_BASE_MS),
         }
     }
@@ -167,6 +345,100 @@ impl Site24x7Client {
     pub fn with_bypass_disk_cache(mut self, bypass: bool) -> Self {
         self.bypass_disk_cache = bypass;
         self
+    }
+
+    /// Enables a generic in-memory TTL response cache + singleflight on `GET` endpoints (used by MCP & daemon).
+    pub fn with_response_cache_ttl(self, ttl: Option<Duration>) -> Self {
+        self.response_cache.set_ttl(ttl);
+        self
+    }
+
+    /// Controls whether CLI live `GET` calls attempt proxying through `$TMPDIR/s247-$UID.sock`.
+    pub fn with_daemon_proxy(mut self, enabled: bool) -> Self {
+        self.daemon_proxy_enabled = enabled;
+        self
+    }
+
+    /// Returns the number of currently fresh entries in the in-memory `GET` response cache.
+    pub async fn response_cache_len(&self) -> usize {
+        self.response_cache.len().await
+    }
+
+    /// Clears the in-memory `GET` response cache (called on `refresh=true` or write mutations).
+    pub async fn invalidate_response_cache(&self) {
+        self.response_cache.clear().await;
+    }
+
+    /// Removes a single normalized path from the in-memory `GET` response cache.
+    pub async fn invalidate_response_cache_key(&self, path: &str) {
+        self.response_cache.remove(&normalize_api_path(path)).await;
+    }
+
+    /// Spawns a non-blocking background warm-up task (Keychain preload + TLS 1.3/HTTP2 handshake)
+    /// without issuing any stale data API call.
+    pub fn spawn_warmup(&self) {
+        let BackendMode::Live {
+            auth,
+            base_url,
+            http,
+            ..
+        } = &self.mode
+        else {
+            return;
+        };
+
+        let auth = Arc::clone(auth);
+        let http = Arc::clone(http);
+        let warmup_url = base_url.clone();
+        tokio::spawn(async move {
+            let auth_fut = tokio::task::spawn_blocking(move || {
+                let _ = auth.preload_bundle_blocking();
+            });
+            let http_fut = async {
+                let client = match http.get() {
+                    Some(c) => c,
+                    None => match build_http_client() {
+                        Ok(built) => http.get_or_init(|| built),
+                        Err(_) => return,
+                    },
+                };
+                // Establish TCP + TLS 1.3 + HTTP/2 ALPN connection pool entry without consuming API quota.
+                let _ = client
+                    .head(&warmup_url)
+                    .timeout(Duration::from_secs(5))
+                    .send()
+                    .await;
+            };
+            let _ = tokio::join!(auth_fut, http_fut);
+        });
+    }
+
+    /// Executes a `GET` on behalf of the local Unix domain socket daemon using its warm cache + HTTP/2 pool.
+    pub async fn execute_proxy_get(
+        &self,
+        path: &str,
+        extra_headers: &[(&str, &str)],
+        bypass_cache: bool,
+    ) -> Result<(u16, String, bool), AppError> {
+        let normalized_path = normalize_api_path(path);
+        if !bypass_cache
+            && extra_headers.is_empty()
+            && let Some(Ok((status, body))) = self.response_cache.get_fresh(&normalized_path).await
+        {
+            return Ok((status, body, true));
+        }
+        if bypass_cache {
+            self.response_cache.remove(&normalized_path).await;
+        }
+        let (status, body) = self
+            .send_live_request_core(Method::GET, &normalized_path, None, extra_headers, false)
+            .await?;
+        if (200..300).contains(&status) && extra_headers.is_empty() {
+            self.response_cache
+                .put_outcome(normalized_path, Ok((status, body.clone())))
+                .await;
+        }
+        Ok((status, body, false))
     }
 
     #[cfg(test)]
@@ -182,12 +454,7 @@ impl Site24x7Client {
     fn cache_scope_slug(&self) -> String {
         match &self.mode {
             BackendMode::Mock => "mock".to_string(),
-            BackendMode::Live { base_url, .. } => base_url
-                .trim_start_matches("https://")
-                .trim_start_matches("http://")
-                .chars()
-                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-                .collect(),
+            BackendMode::Live { base_url, .. } => cache_scope_slug_for_base(base_url),
         }
     }
 
@@ -201,15 +468,7 @@ impl Site24x7Client {
             return None;
         }
         let dir = self.disk_cache_dir.as_ref()?;
-        let path = dir.join(format!("{key}_{}.json", self.cache_scope_slug()));
-        let raw = fs::read(path).ok()?;
-        let parsed: DiskFleetCache<T> = serde_json::from_slice(&raw).ok()?;
-        let now = unix_now_secs();
-        if now.saturating_sub(parsed.cached_at_unix_secs) < ttl_secs {
-            Some((parsed.payload, parsed.fetched_at))
-        } else {
-            None
-        }
+        read_fleet_disk_cache_at(dir, &self.cache_scope_slug(), key, ttl_secs)
     }
 
     /// Persists a non-secret fleet API response to the local disk cache (`0700` dir, `0600` file).
@@ -369,10 +628,90 @@ impl Site24x7Client {
         path: &str,
         body: Option<&serde_json::Value>,
     ) -> Result<String, AppError> {
-        let (_, body) = self
+        if method == Method::GET {
+            let normalized = normalize_api_path(path);
+            if !self.bypass_disk_cache
+                && let Some(cached) = self.response_cache.get_fresh(&normalized).await
+            {
+                return cached.map(|(_, b)| b).map_err(|e| e.to_app_error());
+            }
+            if self.bypass_disk_cache {
+                self.response_cache.remove(&normalized).await;
+            }
+            let (_, body) = self.send_live_get_singleflight(&normalized).await?;
+            return Ok(body);
+        }
+
+        self.response_cache.clear().await;
+        let (_, resp_body) = self
             .send_live_request_core(method, path, body, &[], true)
             .await?;
-        Ok(body)
+        Ok(resp_body)
+    }
+
+    async fn send_live_get_singleflight(
+        &self,
+        normalized_path: &str,
+    ) -> Result<(u16, String), AppError> {
+        enum LeaderOrFollow {
+            Leader(InflightSender, InflightCleanup),
+            Follow(InflightReceiver),
+        }
+
+        let action = {
+            let mut inflight = self.response_cache.inflight.lock().await;
+            if !self.bypass_disk_cache
+                && let Some(cached) = self.response_cache.get_fresh(normalized_path).await
+            {
+                return cached.map_err(|e| e.to_app_error());
+            }
+            if let Some(rx) = inflight.get(normalized_path) {
+                LeaderOrFollow::Follow(rx.clone())
+            } else {
+                let (tx, rx) = tokio::sync::watch::channel(None);
+                inflight.insert(normalized_path.to_string(), rx);
+                LeaderOrFollow::Leader(
+                    tx,
+                    InflightCleanup {
+                        cache: Arc::clone(&self.response_cache),
+                        key: normalized_path.to_string(),
+                        active: true,
+                    },
+                )
+            }
+        };
+
+        match action {
+            LeaderOrFollow::Follow(mut rx) => loop {
+                if let Some(res) = rx.borrow().clone() {
+                    return res.map_err(|e| e.to_app_error());
+                }
+                if rx.changed().await.is_err() {
+                    return self
+                        .send_live_request_core(Method::GET, normalized_path, None, &[], true)
+                        .await;
+                }
+            },
+            LeaderOrFollow::Leader(tx, mut cleanup) => {
+                let outcome = self
+                    .send_live_request_core(Method::GET, normalized_path, None, &[], true)
+                    .await;
+                let broadcast = outcome
+                    .as_ref()
+                    .map(|(st, b)| (*st, b.clone()))
+                    .map_err(CoalescedError::from_app);
+                self.response_cache
+                    .put_outcome(normalized_path.to_string(), broadcast.clone())
+                    .await;
+                {
+                    let mut inflight = self.response_cache.inflight.lock().await;
+                    inflight.remove(normalized_path);
+                    cleanup.active = false;
+                }
+                let _ = tx.send(Some(broadcast));
+                outcome
+            }
+        }
     }
 
     async fn send_live_request_core(
@@ -393,20 +732,72 @@ impl Site24x7Client {
             unreachable!("send_live_request_core called in Mock mode");
         };
 
-        let http = match http.get() {
-            Some(client) => client,
-            None => {
-                let built = build_http_client()?;
-                http.get_or_init(|| built)
+        let normalized_path = normalize_api_path(path);
+
+        if self.daemon_proxy_enabled
+            && method == Method::GET
+            && let Some(proxy_res) = crate::daemon::try_proxy_get_async(
+                base_url,
+                &normalized_path,
+                extra_headers,
+                self.bypass_disk_cache,
+            )
+            .await
+        {
+            match proxy_res {
+                Ok((status, resp_body)) => {
+                    if !fail_on_non_success {
+                        return Ok((status, resp_body));
+                    }
+                    if status == StatusCode::NOT_FOUND.as_u16() {
+                        return Err(AppError::ResourceNotFound(format!(
+                            "Endpoint or resource not found: {normalized_path}"
+                        )));
+                    }
+                    if !(200..300).contains(&status) {
+                        return Err(AppError::HttpStatus {
+                            status,
+                            body: resp_body,
+                        });
+                    }
+                    return Ok((status, resp_body));
+                }
+                Err(err) => {
+                    tracing::debug!(error = %err, "Daemon proxy error; retrying standalone HTTP");
+                }
+            }
+        }
+
+        // Parallel cold bootstrap: overlap Keychain IPC (blocking thread) with reqwest TLS init & DNS resolution.
+        let http = match (http.get(), auth.try_cached_valid_token()) {
+            (Some(client), Some(_)) => client,
+            _ => {
+                let auth_c = Arc::clone(auth);
+                let host_port = extract_host_port(base_url);
+                let token_fut =
+                    tokio::task::spawn_blocking(move || auth_c.preload_bundle_blocking());
+                let net_fut = async {
+                    if let Some(hp) = host_port {
+                        let _ = tokio::net::lookup_host(hp).await;
+                    }
+                };
+                let client_res = if http.get().is_some() {
+                    let (_, _) = tokio::join!(token_fut, net_fut);
+                    Ok(http.get().expect("checked some"))
+                } else {
+                    let (tok_join, _, built) =
+                        tokio::join!(token_fut, net_fut, async { build_http_client() });
+                    if let Ok(Err(err)) = tok_join {
+                        tracing::debug!(error = %err, "Blocking token preload failed; continuing");
+                    }
+                    let c = built?;
+                    Ok::<&reqwest::Client, AppError>(http.get_or_init(|| c))
+                };
+                client_res?
             }
         };
 
-        let mut token = auth.ensure_valid_token(*interactive).await?;
-        let normalized_path = if path.starts_with('/') {
-            path.to_string()
-        } else {
-            format!("/{path}")
-        };
+        let mut token: ValidToken = auth.ensure_valid_token(*interactive).await?;
         let url = format!("{base_url}{normalized_path}");
         let is_write = matches!(
             method,
@@ -613,9 +1004,20 @@ impl Site24x7Client {
     }
 }
 
-/// Parses and unwraps the Site24x7 JSON envelope `{"code": 0, "message": "...", "data": ...}`.
+#[derive(Deserialize)]
+struct RawApiEnvelope<'a> {
+    #[serde(default)]
+    code: i64,
+    #[serde(default)]
+    message: String,
+    #[serde(borrow, default)]
+    data: Option<&'a RawValue>,
+}
+
+/// Parses and unwraps the Site24x7 JSON envelope `{"code": 0, "message": "...", "data": ...}`
+/// in a single zero-DOM pass via `serde_json::value::RawValue`.
 pub fn parse_envelope<T: DeserializeOwned>(raw_json: &str) -> Result<T, AppError> {
-    let envelope: ApiEnvelope<serde_json::Value> = serde_json::from_str(raw_json)?;
+    let envelope: RawApiEnvelope<'_> = serde_json::from_str(raw_json)?;
     if envelope.code != 0 {
         let msg_lower = envelope.message.to_ascii_lowercase();
         if msg_lower.contains("rate limit") || msg_lower.contains("quota") {
@@ -630,8 +1032,23 @@ pub fn parse_envelope<T: DeserializeOwned>(raw_json: &str) -> Result<T, AppError
         });
     }
 
-    let data = envelope.data.unwrap_or(serde_json::Value::Null);
-    Ok(serde_json::from_value(data)?)
+    let raw_data = envelope.data.map(RawValue::get).unwrap_or("null");
+    Ok(serde_json::from_str(raw_data)?)
+}
+
+fn normalize_api_path(path: &str) -> String {
+    if path.starts_with('/') {
+        path.to_string()
+    } else {
+        format!("/{path}")
+    }
+}
+
+fn extract_host_port(base_url: &str) -> Option<(String, u16)> {
+    let parsed = url::Url::parse(base_url).ok()?;
+    let host = parsed.host_str()?.to_string();
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    Some((host, port))
 }
 
 fn ensure_private_cache_dir(dir: &Path) -> Result<(), AppError> {
@@ -680,7 +1097,7 @@ fn unix_now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-fn read_disk_cache(path: &PathBuf, now_secs: u64) -> Option<Vec<RawMonitorConfig>> {
+fn read_disk_cache(path: &Path, now_secs: u64) -> Option<Vec<RawMonitorConfig>> {
     if !path.exists() {
         return None;
     }

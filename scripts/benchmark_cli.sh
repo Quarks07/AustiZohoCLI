@@ -172,6 +172,9 @@ def time_seq_commands(name, cmds, n_runs):
 bin_bytes = os.path.getsize(bin_path)
 bin_mb = round(bin_bytes / (1024 * 1024), 2)
 
+# Ensure daemon is stopped for clean standalone cold/warm baseline
+subprocess.run([bin_path, "daemon", "stop"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
 benchmarks = [
     time_command("1. Startup floor (--help)", [bin_path, "--help"], runs),
     time_command("2. Mock dashboard overview", [bin_path, "dashboard", "overview", "--mock"], runs),
@@ -203,6 +206,28 @@ benchmarks.append(
         runs,
     )
 )
+
+# Measure daemon-accelerated live HTTP/2 keep-alive agent (zero Keychain/TCP/TLS overhead per call)
+try:
+    subprocess.run([bin_path, "daemon", "start", "--idle-timeout", "120"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    # One warm-up call so daemon TLS pool and Keychain memory token are hot
+    subprocess.run([bin_path, "dashboard", "overview", "--refresh"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    benchmarks.append(
+        time_command(
+            "4c. Live dashboard overview (daemon --refresh)",
+            [bin_path, "dashboard", "overview", "--refresh"],
+            runs,
+        )
+    )
+    benchmarks.append(
+        time_command(
+            "5b. Live 6-subtask full RCA (daemon --refresh)",
+            [bin_path, "rca", "full", "--monitor", rca_monitor, "--days", "30", "--hours", "24", "--refresh"],
+            runs,
+        )
+    )
+finally:
+    subprocess.run([bin_path, "daemon", "stop"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 # 6. Sequential REST baseline (/current_status + /monitors + /monitor_groups)
 token = os.environ.get("S247_ACCESS_TOKEN", "").strip()

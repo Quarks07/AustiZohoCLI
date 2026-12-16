@@ -3308,4 +3308,90 @@ mod tests {
         assert_eq!(sla.items[0].response_time_ms, Some(20.0));
         assert_eq!(sla.items[0].availability_status, None);
     }
+
+    #[tokio::test]
+    async fn mcp_response_cache_and_singleflight_coalescing() {
+        let alarm_hits = Arc::new(AtomicUsize::new(0));
+        let alarm_hits_srv = Arc::clone(&alarm_hits);
+
+        let app = Router::new()
+            .route(
+                "/api/reports/alarm",
+                get(move || {
+                    let c = Arc::clone(&alarm_hits_srv);
+                    async move {
+                        c.fetch_add(1, Ordering::SeqCst);
+                        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                        (
+                            StatusCode::OK,
+                            r#"{"code":0,"message":"success","data":{"alarms":[]}}"#,
+                        )
+                    }
+                }),
+            )
+            .route(
+                "/api/{*rest}",
+                get(|| async {
+                    (
+                        StatusCode::NOT_FOUND,
+                        r#"{"code":404,"message":"not found"}"#,
+                    )
+                }),
+            );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server_handle = tokio::spawn(async move {
+            axum::serve(listener, app).await.expect("serve");
+        });
+
+        let auth = Arc::new(
+            AuthManager::with_store(
+                AppConfig::default(),
+                Box::new(StaticTokenStore {
+                    bundle: TokenBundle {
+                        access_token: "tok".to_string(),
+                        refresh_token: "ref".to_string(),
+                        expires_at: Utc::now() + Duration::minutes(30),
+                        dc: DataCenter::Com,
+                        scopes: vec![],
+                    },
+                }),
+            )
+            .expect("auth"),
+        );
+
+        let client =
+            Site24x7Client::live_with_cache_path(auth, format!("http://{addr}/api"), false, None)
+                .expect("client")
+                .with_response_cache_ttl(Some(std::time::Duration::from_secs(30)));
+
+        // 5 concurrent identical GET requests coalesce into 1 upstream call via singleflight
+        let (r1, r2, r3, r4, r5) = tokio::join!(
+            client.get::<serde_json::Value>("/reports/alarm?period=1"),
+            client.get::<serde_json::Value>("/reports/alarm?period=1"),
+            client.get::<serde_json::Value>("/reports/alarm?period=1"),
+            client.get::<serde_json::Value>("/reports/alarm?period=1"),
+            client.get::<serde_json::Value>("/reports/alarm?period=1"),
+        );
+        assert!(r1.is_ok() && r2.is_ok() && r3.is_ok() && r4.is_ok() && r5.is_ok());
+        assert_eq!(alarm_hits.load(Ordering::SeqCst), 1);
+
+        // Warm call reuses 30s response cache (0 additional upstream calls)
+        let r6 = client
+            .get::<serde_json::Value>("/reports/alarm?period=1")
+            .await;
+        assert!(r6.is_ok());
+        assert_eq!(alarm_hits.load(Ordering::SeqCst), 1);
+
+        // Invalidate cache -> next request hits server again
+        client.invalidate_response_cache().await;
+        let r7 = client
+            .get::<serde_json::Value>("/reports/alarm?period=1")
+            .await;
+        assert!(r7.is_ok());
+        assert_eq!(alarm_hits.load(Ordering::SeqCst), 2);
+
+        server_handle.abort();
+    }
 }

@@ -21,9 +21,9 @@ use crate::config::{AppConfig, DataCenter};
 use crate::error::AppError;
 
 use super::args::{
-    AnomaliesArgs, AnomaliesCommands, AuthArgs, AuthCommands, Cli, DashboardArgs,
-    DashboardCommands, DomainOpsArgs, DomainOpsCommands, EventsArgs, EventsCommands, LoginArgs,
-    McpArgs, MonitorsArgs, MonitorsCommands, OpsArgs, OpsCommands, OpsRunArgs, OrgArgs,
+    AnomaliesArgs, AnomaliesCommands, AuthArgs, AuthCommands, Cli, DaemonArgs, DaemonCommands,
+    DashboardArgs, DashboardCommands, DomainOpsArgs, DomainOpsCommands, EventsArgs, EventsCommands,
+    LoginArgs, McpArgs, MonitorsArgs, MonitorsCommands, OpsArgs, OpsCommands, OpsRunArgs, OrgArgs,
     OrgCommands, OutputFormat, ProblemsArgs, ProblemsCommands, RcaArgs, RcaAutomationCommands,
     RcaCommands, ReportsArgs, ReportsCommands, SecurityArgs, SecurityCommands, StatusArgs,
 };
@@ -68,11 +68,75 @@ pub fn build_service(
     }
 }
 
-/// Launches the stdio MCP server (strictly non-interactive auth in live mode).
+/// Launches the stdio MCP server (strictly non-interactive auth in live mode, with 30s GET cache).
 pub async fn handle_mcp(cli: &Cli, config: &AppConfig, mcp_args: &McpArgs) -> Result<(), AppError> {
-    let service = build_service(cli, config, false)?;
+    let service = if cli.mock {
+        Site24x7Service::with_rca_endpoints(Site24x7Client::mock(), config.rca_endpoints.clone())
+    } else {
+        let auth = Arc::new(AuthManager::new(config.clone())?);
+        let client = Site24x7Client::live(auth, config.dc.api_base_url(), false)?
+            .with_bypass_disk_cache(cli.refresh)
+            .with_daemon_proxy(false)
+            .with_response_cache_ttl(Some(std::time::Duration::from_secs(30)));
+        Site24x7Service::with_rca_endpoints(client, config.rca_endpoints.clone())
+    };
     let modules = parse_csv_strings(Some(&mcp_args.modules));
     crate::mcp::run_stdio_server(service, &modules).await
+}
+
+/// Manages the local keep-alive Unix domain socket agent (`s247 daemon start|stop|status`).
+pub async fn handle_daemon(cli: &Cli, daemon_args: &DaemonArgs) -> Result<(), AppError> {
+    match &daemon_args.command {
+        DaemonCommands::Start {
+            idle_timeout,
+            foreground,
+        } => {
+            if *foreground {
+                return crate::daemon::run_daemon_foreground(*idle_timeout, cli.dc).await;
+            }
+            let report = crate::daemon::start_daemon_detached(*idle_timeout, cli.dc).await?;
+            print_daemon_report(&report, cli.format)
+        }
+        DaemonCommands::Stop => {
+            let report = crate::daemon::stop_daemon().await?;
+            print_daemon_report(&report, cli.format)
+        }
+        DaemonCommands::Status => {
+            let report = crate::daemon::check_daemon_status().await;
+            print_daemon_report(&report, cli.format)
+        }
+    }
+}
+
+fn print_daemon_report(
+    report: &crate::daemon::DaemonStatusReport,
+    format: OutputFormat,
+) -> Result<(), AppError> {
+    match format {
+        OutputFormat::Json => write_json_stdout(report),
+        OutputFormat::Csv => {
+            write_stdout_line("running,pid,uptime_secs,cached_entries,socket_path,message")?;
+            write_stdout_line(&format!(
+                "{},{},{},{},\"{}\",\"{}\"",
+                report.running,
+                report.pid.map(|p| p.to_string()).unwrap_or_default(),
+                report
+                    .uptime_secs
+                    .map(|u| u.to_string())
+                    .unwrap_or_default(),
+                report
+                    .cached_entries
+                    .map(|c| c.to_string())
+                    .unwrap_or_default(),
+                report.socket_path.replace('"', "\"\""),
+                report.message.replace('"', "\"\"")
+            ))
+        }
+        OutputFormat::Table => {
+            write_stdout_line(&report.message)?;
+            write_stdout_line(&format!("Socket: {}", report.socket_path))
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

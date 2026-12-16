@@ -164,6 +164,9 @@ pub enum Commands {
 
     /// Launch the stdio Model Context Protocol (MCP) server for AI assistants.
     Mcp(McpArgs),
+
+    /// Manage the optional keep-alive Unix domain socket agent for warm HTTP/2 CLI speedups.
+    Daemon(DaemonArgs),
 }
 
 // ---------------------------------------------------------------------------
@@ -1012,6 +1015,32 @@ pub struct McpArgs {
     /// Comma-separated MCP tool modules to expose (default: core,aiops,security,reports,org,ops).
     #[arg(long, default_value = "core,aiops,security,reports,org,ops")]
     pub modules: String,
+}
+
+#[derive(Debug, Args)]
+pub struct DaemonArgs {
+    #[command(subcommand)]
+    pub command: DaemonCommands,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DaemonCommands {
+    /// Start the background Unix socket agent (`$TMPDIR/s247-$UID.sock`).
+    Start {
+        /// Auto-exit after N seconds of inactivity (default 300s).
+        #[arg(long, default_value_t = 300)]
+        idle_timeout: u64,
+
+        /// Run the daemon in the foreground instead of detaching (internal / debug).
+        #[arg(long, default_value_t = false)]
+        foreground: bool,
+    },
+
+    /// Stop the running background Unix socket daemon cleanly.
+    Stop,
+
+    /// Check whether the local keep-alive daemon socket is running.
+    Status,
 }
 
 fn parse_nonzero_usize(s: &str) -> Result<usize, String> {

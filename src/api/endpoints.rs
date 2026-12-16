@@ -127,13 +127,16 @@ impl Site24x7Service {
         *self.last_fetch_meta.read().await
     }
 
-    /// Clears all in-memory short-TTL caches.
+    /// Clears all in-memory short-TTL caches (Service + HTTP GET ResponseCache).
     pub async fn invalidate_cache(&self) {
-        let mut guard = self.cache.write().await;
-        guard.current_status = None;
-        guard.current_status_slim = None;
-        guard.monitor_groups = None;
-        guard.location_names = None;
+        {
+            let mut guard = self.cache.write().await;
+            guard.current_status = None;
+            guard.current_status_slim = None;
+            guard.monitor_groups = None;
+            guard.location_names = None;
+        }
+        self.client.invalidate_response_cache().await;
     }
 
     /// Lists monitor configurations directly via `GET /monitors` (`--config-only`, skipping `/current_status`).
@@ -152,38 +155,7 @@ impl Site24x7Service {
             self.client.get_monitors_metadata_cached().await?
         };
         let group_map = self.peek_cached_groups_map().await;
-
-        let mut records: Vec<MonitorRecord> = raw_cfgs
-            .into_iter()
-            .map(|cfg| {
-                let target = cfg.resolve_target();
-                let name = cfg
-                    .display_name
-                    .clone()
-                    .or(cfg.name.clone())
-                    .unwrap_or_else(|| cfg.monitor_id.clone());
-                let group_names = cfg
-                    .monitor_groups
-                    .iter()
-                    .map(|gid| group_map.get(gid).cloned().unwrap_or_else(|| gid.clone()))
-                    .collect();
-                MonitorRecord {
-                    monitor_id: cfg.monitor_id,
-                    name,
-                    monitor_type: cfg.monitor_type.unwrap_or_else(|| "UNKNOWN".to_string()),
-                    status: MonitorStatus::Unknown(-1),
-                    status_code: -1,
-                    response_time_ms: None,
-                    last_polled: None,
-                    duration: None,
-                    group_ids: cfg.monitor_groups,
-                    group_names,
-                    outage_reason: None,
-                    target,
-                }
-            })
-            .collect();
-
+        let mut records = build_config_only_monitor_records_sync(raw_cfgs, &group_map);
         records = filter_monitors(records, filter);
         sort_monitors(&mut records, sort_by, order);
         Ok(paginate(records, page, limit))
@@ -278,72 +250,8 @@ impl Site24x7Service {
         );
         let status_fetch = status_res?;
         let current = status_fetch.data;
-        let (flattened, inline_groups) = flatten_current_status(&current);
-        let groups: Vec<RawMonitorGroup> = match groups_res {
-            Ok(g) => g.data,
-            Err(err) => {
-                tracing::debug!(error = %err, "Falling back to inline monitor_groups from /current_status");
-                inline_groups
-                    .iter()
-                    .map(|(gid, name)| RawMonitorGroup {
-                        group_id: gid.clone(),
-                        display_name: name.clone(),
-                        description: None,
-                        monitors: Vec::new(),
-                    })
-                    .collect()
-            }
-        };
-
-        let monitor_map: HashMap<&str, &RawCurrentStatusMonitor> = flattened
-            .iter()
-            .map(|m| (m.monitor_id.as_str(), m))
-            .collect();
-
-        let mut records = Vec::with_capacity(groups.len());
-        for group in groups {
-            let mut member_ids: HashSet<String> = group.monitors.into_iter().collect();
-            for m in &flattened {
-                if m.group_ids.iter().any(|g| g == &group.group_id)
-                    || m.monitor_groups.iter().any(|g| g == &group.group_id)
-                {
-                    member_ids.insert(m.monitor_id.clone());
-                }
-            }
-
-            let mut up = 0usize;
-            let mut down = 0usize;
-            let mut trouble = 0usize;
-            let mut critical = 0usize;
-            let mut maintenance = 0usize;
-
-            for mid in &member_ids {
-                if let Some(m) = monitor_map.get(mid.as_str()) {
-                    match MonitorStatus::from_code(m.status) {
-                        MonitorStatus::Up => up += 1,
-                        MonitorStatus::Down => down += 1,
-                        MonitorStatus::Trouble => trouble += 1,
-                        MonitorStatus::Critical => critical += 1,
-                        MonitorStatus::Maintenance => maintenance += 1,
-                        _ => {}
-                    }
-                }
-            }
-
-            records.push(MonitorGroupRecord {
-                group_id: group.group_id,
-                display_name: group.display_name,
-                description: group.description,
-                total_monitors: member_ids.len(),
-                up,
-                down,
-                trouble,
-                critical,
-                maintenance,
-            });
-        }
-
-        Ok(records)
+        let groups_opt = groups_res.ok().map(|g| g.data);
+        Ok(build_monitor_groups_sync(&current, groups_opt))
     }
 
     /// Lightweight live API check (`GET /current_status`) returning monitor counts.
@@ -405,123 +313,13 @@ impl Site24x7Service {
         let fetch = self
             .load_enriched_monitors_with_meta(refresh.unwrap_or(false))
             .await?;
-        let mut monitors = fetch.data;
-
-        if let Some(grp_filter) = group_id.map(str::trim).filter(|s| !s.is_empty()) {
-            let grp_lower = grp_filter.to_ascii_lowercase();
-            monitors.retain(|m| {
-                m.group_ids
-                    .iter()
-                    .any(|g| g.to_ascii_lowercase() == grp_lower)
-                    || m.group_names
-                        .iter()
-                        .any(|g| g.to_ascii_lowercase() == grp_lower)
-            });
-        }
-
-        let total_monitors = monitors.len();
-        let mut up = 0usize;
-        let mut down = 0usize;
-        let mut trouble = 0usize;
-        let mut critical = 0usize;
-        let mut maintenance = 0usize;
-        let mut suspended = 0usize;
-
-        let mut rt_sum = 0.0f64;
-        let mut response_times: Vec<f64> = Vec::new();
-
-        for m in &monitors {
-            match m.status {
-                MonitorStatus::Up => up += 1,
-                MonitorStatus::Down => down += 1,
-                MonitorStatus::Trouble => trouble += 1,
-                MonitorStatus::Critical => critical += 1,
-                MonitorStatus::Maintenance => maintenance += 1,
-                MonitorStatus::Suspended => suspended += 1,
-                _ => {}
-            }
-            if let Some(rt) = m.response_time_ms
-                && rt.is_finite()
-            {
-                rt_sum += rt;
-                response_times.push(rt);
-            }
-        }
-
-        let health_pct = if total_monitors == 0 {
-            0.0
-        } else {
-            (up as f64 / total_monitors as f64) * 100.0
-        };
-        let avg_response_time_ms = if response_times.is_empty() {
-            None
-        } else {
-            Some(rt_sum / response_times.len() as f64)
-        };
-
-        response_times.sort_by(|a, b| a.total_cmp(b));
-        let p50_raw = compute_percentile(&response_times, 50.0);
-        let p50_response_time_ms = p50_raw.map(round_2);
-        let p95_response_time_ms = compute_percentile(&response_times, 95.0).map(round_2);
-        let p99_response_time_ms = compute_percentile(&response_times, 99.0).map(round_2);
-
-        let mut outliers: Vec<MonitorRecord> = if let Some(p50) = p50_raw {
-            let threshold = 1500.0_f64.max(2.5 * p50);
-            monitors
-                .iter()
-                .filter(|m| m.response_time_ms.is_some_and(|rt| rt > threshold))
-                .cloned()
-                .collect()
-        } else {
-            Vec::new()
-        };
-        sort_monitors(
-            &mut outliers,
-            MonitorSortField::ResponseTime,
-            SortOrder::Desc,
-        );
-
-        let mut failing_monitors: Vec<MonitorRecord> = monitors
-            .iter()
-            .filter(|m| m.status.is_issue())
-            .cloned()
-            .collect();
-        sort_monitors(
-            &mut failing_monitors,
-            MonitorSortField::Status,
-            SortOrder::Asc,
-        );
-
-        let mut slowest_pool: Vec<MonitorRecord> = monitors
-            .into_iter()
-            .filter(|m| m.response_time_ms.is_some() && (!only_issues || m.status.is_issue()))
-            .collect();
-        sort_monitors(
-            &mut slowest_pool,
-            MonitorSortField::ResponseTime,
-            SortOrder::Desc,
-        );
-        slowest_pool.truncate(5);
-
-        Ok(DashboardOverview {
-            total_monitors,
-            up,
-            down,
-            trouble,
-            critical,
-            maintenance,
-            suspended,
-            health_pct,
-            avg_response_time_ms,
-            p50_response_time_ms,
-            p95_response_time_ms,
-            p99_response_time_ms,
-            outliers,
-            failing_monitors,
-            slowest_monitors: slowest_pool,
-            cache_hit: fetch.cache_hit,
-            fetched_at: Some(fetch.fetched_at.to_rfc3339()),
-        })
+        Ok(compute_dashboard_overview_sync(
+            fetch.data,
+            only_issues,
+            group_id,
+            fetch.cache_hit,
+            fetch.fetched_at,
+        ))
     }
 
     /// Aggregates monitor health grouped by monitor group.
@@ -535,45 +333,9 @@ impl Site24x7Service {
             self.load_groups_map(false)
         );
         let monitors = monitors_res?;
-
-        let mut buckets: HashMap<String, (String, Vec<MonitorRecord>)> = HashMap::new();
-        for (gid, gname) in &groups {
-            buckets.insert(gid.clone(), (gname.clone(), Vec::new()));
-        }
-
-        for m in monitors {
-            if m.group_ids.is_empty() {
-                buckets
-                    .entry("ungrouped".to_string())
-                    .or_insert_with(|| ("Ungrouped".to_string(), Vec::new()))
-                    .1
-                    .push(m);
-            } else {
-                for (idx, gid) in m.group_ids.iter().enumerate() {
-                    let gname = groups
-                        .get(gid)
-                        .cloned()
-                        .or_else(|| m.group_names.get(idx).cloned())
-                        .unwrap_or_else(|| gid.clone());
-                    buckets
-                        .entry(gid.clone())
-                        .or_insert_with(|| (gname, Vec::new()))
-                        .1
-                        .push(m.clone());
-                }
-            }
-        }
-
-        let mut summaries: Vec<DashboardGroupSummary> = buckets
-            .into_iter()
-            .filter(|(_, (_, list))| !list.is_empty())
-            .map(|(bucket_id, (bucket_name, list))| {
-                build_dashboard_summary(bucket_id, bucket_name, &list)
-            })
-            .collect();
-
-        sort_dashboard_summaries(&mut summaries, sort_by, order);
-        Ok(summaries)
+        Ok(compute_dashboard_by_group_sync(
+            monitors, &groups, sort_by, order,
+        ))
     }
 
     /// Aggregates monitor health grouped by monitor type (`URL`, `RESTAPI`, `SERVER`, etc.).
@@ -583,24 +345,7 @@ impl Site24x7Service {
         order: SortOrder,
     ) -> Result<Vec<DashboardGroupSummary>, AppError> {
         let monitors = self.load_monitors_core(false, false).await?.data;
-        let mut buckets: HashMap<String, Vec<MonitorRecord>> = HashMap::new();
-
-        for m in monitors {
-            let key = if m.monitor_type.trim().is_empty() {
-                "UNKNOWN".to_string()
-            } else {
-                m.monitor_type.to_uppercase()
-            };
-            buckets.entry(key).or_default().push(m);
-        }
-
-        let mut summaries: Vec<DashboardGroupSummary> = buckets
-            .into_iter()
-            .map(|(ty, list)| build_dashboard_summary(ty.clone(), ty, &list))
-            .collect();
-
-        sort_dashboard_summaries(&mut summaries, sort_by, order);
-        Ok(summaries)
+        Ok(compute_dashboard_by_type_sync(monitors, sort_by, order))
     }
 
     /// Combines active alarms and recent outage events, applies filters & sorting, and paginates.
@@ -756,11 +501,14 @@ impl Site24x7Service {
                 .collect();
 
             if !issue_monitors.is_empty() {
+                let fallback_period = Some(filter.period.unwrap_or(ReportPeriod::Last24Hours));
                 let mut join_set = tokio::task::JoinSet::new();
                 for (mid, mname, mtype, mloc) in issue_monitors {
                     let svc = self.clone();
                     join_set.spawn(async move {
-                        let res = svc.fetch_outages_for_monitor(&mid, &mname, None).await;
+                        let res = svc
+                            .fetch_outages_for_monitor(&mid, &mname, fallback_period)
+                            .await;
                         (mid, mtype, mloc, res)
                     });
                 }
@@ -1904,6 +1652,11 @@ impl Site24x7Service {
             }
         }
 
+        if refresh {
+            self.client
+                .invalidate_response_cache_key("/current_status?locations_required=false")
+                .await;
+        }
         let value: RawCurrentStatusData = self
             .client
             .get("/current_status?locations_required=false")
@@ -2012,6 +1765,13 @@ impl Site24x7Service {
             }
         }
 
+        if refresh {
+            self.client
+                .invalidate_response_cache_key(
+                    "/current_status?locations_required=false&group_required=false",
+                )
+                .await;
+        }
         let value: RawCurrentStatusData = self
             .client
             .get("/current_status?locations_required=false&group_required=false")
@@ -2120,6 +1880,11 @@ impl Site24x7Service {
             }
         }
 
+        if refresh {
+            self.client
+                .invalidate_response_cache_key("/monitor_groups")
+                .await;
+        }
         let value: Vec<RawMonitorGroup> = self.client.get("/monitor_groups").await?;
         let fetched_at = Utc::now();
         self.client
@@ -2441,6 +2206,365 @@ fn build_monitor_detail_with_notes(
         notes,
         raw_attributes,
     }
+}
+
+pub(crate) fn build_config_only_monitor_records_sync(
+    raw_cfgs: Vec<RawMonitorConfig>,
+    group_map: &HashMap<String, String>,
+) -> Vec<MonitorRecord> {
+    let mut out = Vec::with_capacity(raw_cfgs.len());
+    for cfg in raw_cfgs {
+        let target = cfg.resolve_target();
+        let name = cfg
+            .display_name
+            .clone()
+            .or(cfg.name.clone())
+            .unwrap_or_else(|| cfg.monitor_id.clone());
+        let group_names = cfg
+            .monitor_groups
+            .iter()
+            .map(|gid| group_map.get(gid).cloned().unwrap_or_else(|| gid.clone()))
+            .collect();
+        out.push(MonitorRecord {
+            monitor_id: cfg.monitor_id,
+            name,
+            monitor_type: cfg.monitor_type.unwrap_or_else(|| "UNKNOWN".to_string()),
+            status: MonitorStatus::Unknown(-1),
+            status_code: -1,
+            response_time_ms: None,
+            last_polled: None,
+            duration: None,
+            group_ids: cfg.monitor_groups,
+            group_names,
+            outage_reason: None,
+            target,
+        });
+    }
+    out
+}
+
+pub(crate) fn build_enriched_monitor_records_sync(
+    current: &RawCurrentStatusData,
+    raw_cfgs: Option<&[RawMonitorConfig]>,
+    extra_groups: Option<&HashMap<String, String>>,
+) -> Vec<MonitorRecord> {
+    let (flattened, mut merged_groups) = flatten_current_status(current);
+    if let Some(g) = extra_groups {
+        for (gid, gname) in g {
+            merged_groups.insert(gid.clone(), gname.clone());
+        }
+    }
+    let metadata_map: HashMap<&str, &RawMonitorConfig> = raw_cfgs
+        .map(|list| list.iter().map(|m| (m.monitor_id.as_str(), m)).collect())
+        .unwrap_or_default();
+
+    let mut records = Vec::with_capacity(flattened.len());
+    for raw in flattened {
+        let status = MonitorStatus::from_code(raw.status);
+        let mut group_ids = if !raw.group_ids.is_empty() {
+            raw.group_ids
+        } else {
+            raw.monitor_groups
+        };
+
+        let meta = metadata_map.get(raw.monitor_id.as_str()).copied();
+        if group_ids.is_empty()
+            && let Some(cfg) = meta
+        {
+            group_ids = cfg.monitor_groups.clone();
+        }
+
+        let group_names: Vec<String> = group_ids
+            .iter()
+            .map(|gid| {
+                merged_groups
+                    .get(gid)
+                    .cloned()
+                    .unwrap_or_else(|| gid.clone())
+            })
+            .collect();
+
+        let target = meta.and_then(RawMonitorConfig::resolve_target);
+
+        records.push(MonitorRecord {
+            monitor_id: raw.monitor_id,
+            name: raw.name,
+            monitor_type: raw.monitor_type,
+            status,
+            status_code: raw.status,
+            response_time_ms: raw.attribute_value.or(raw.response_time),
+            last_polled: raw.last_polled_time.or(raw.last_polled),
+            duration: raw.duration.or(raw.down_duration),
+            group_ids,
+            group_names,
+            outage_reason: raw.outage_reason.or(raw.down_reason),
+            target,
+        });
+    }
+    records
+}
+
+pub(crate) fn build_monitor_groups_sync(
+    current: &RawCurrentStatusData,
+    groups_opt: Option<Vec<RawMonitorGroup>>,
+) -> Vec<MonitorGroupRecord> {
+    let (flattened, inline_groups) = flatten_current_status(current);
+    let groups: Vec<RawMonitorGroup> = match groups_opt {
+        Some(g) => g,
+        None => inline_groups
+            .iter()
+            .map(|(gid, name)| RawMonitorGroup {
+                group_id: gid.clone(),
+                display_name: name.clone(),
+                description: None,
+                monitors: Vec::new(),
+            })
+            .collect(),
+    };
+
+    let monitor_map: HashMap<&str, &RawCurrentStatusMonitor> = flattened
+        .iter()
+        .map(|m| (m.monitor_id.as_str(), m))
+        .collect();
+
+    let mut records = Vec::with_capacity(groups.len());
+    for group in groups {
+        let mut member_ids: HashSet<String> = group.monitors.into_iter().collect();
+        for m in &flattened {
+            if m.group_ids.iter().any(|g| g == &group.group_id)
+                || m.monitor_groups.iter().any(|g| g == &group.group_id)
+            {
+                member_ids.insert(m.monitor_id.clone());
+            }
+        }
+
+        let mut up = 0usize;
+        let mut down = 0usize;
+        let mut trouble = 0usize;
+        let mut critical = 0usize;
+        let mut maintenance = 0usize;
+
+        for mid in &member_ids {
+            if let Some(m) = monitor_map.get(mid.as_str()) {
+                match MonitorStatus::from_code(m.status) {
+                    MonitorStatus::Up => up += 1,
+                    MonitorStatus::Down => down += 1,
+                    MonitorStatus::Trouble => trouble += 1,
+                    MonitorStatus::Critical => critical += 1,
+                    MonitorStatus::Maintenance => maintenance += 1,
+                    _ => {}
+                }
+            }
+        }
+
+        records.push(MonitorGroupRecord {
+            group_id: group.group_id,
+            display_name: group.display_name,
+            description: group.description,
+            total_monitors: member_ids.len(),
+            up,
+            down,
+            trouble,
+            critical,
+            maintenance,
+        });
+    }
+    records
+}
+
+pub(crate) fn compute_dashboard_overview_sync(
+    mut monitors: Vec<MonitorRecord>,
+    only_issues: bool,
+    group_id: Option<&str>,
+    cache_hit: bool,
+    fetched_at: DateTime<Utc>,
+) -> DashboardOverview {
+    if let Some(grp_filter) = group_id.map(str::trim).filter(|s| !s.is_empty()) {
+        let grp_lower = grp_filter.to_ascii_lowercase();
+        monitors.retain(|m| {
+            m.group_ids
+                .iter()
+                .any(|g| g.to_ascii_lowercase() == grp_lower)
+                || m.group_names
+                    .iter()
+                    .any(|g| g.to_ascii_lowercase() == grp_lower)
+        });
+    }
+
+    let total_monitors = monitors.len();
+    let mut up = 0usize;
+    let mut down = 0usize;
+    let mut trouble = 0usize;
+    let mut critical = 0usize;
+    let mut maintenance = 0usize;
+    let mut suspended = 0usize;
+
+    let mut rt_sum = 0.0f64;
+    let mut response_times: Vec<f64> = Vec::with_capacity(total_monitors);
+
+    for m in &monitors {
+        match m.status {
+            MonitorStatus::Up => up += 1,
+            MonitorStatus::Down => down += 1,
+            MonitorStatus::Trouble => trouble += 1,
+            MonitorStatus::Critical => critical += 1,
+            MonitorStatus::Maintenance => maintenance += 1,
+            MonitorStatus::Suspended => suspended += 1,
+            _ => {}
+        }
+        if let Some(rt) = m.response_time_ms
+            && rt.is_finite()
+        {
+            rt_sum += rt;
+            response_times.push(rt);
+        }
+    }
+
+    let health_pct = if total_monitors == 0 {
+        0.0
+    } else {
+        (up as f64 / total_monitors as f64) * 100.0
+    };
+    let avg_response_time_ms = if response_times.is_empty() {
+        None
+    } else {
+        Some(rt_sum / response_times.len() as f64)
+    };
+
+    response_times.sort_by(|a, b| a.total_cmp(b));
+    let p50_raw = compute_percentile(&response_times, 50.0);
+    let p50_response_time_ms = p50_raw.map(round_2);
+    let p95_response_time_ms = compute_percentile(&response_times, 95.0).map(round_2);
+    let p99_response_time_ms = compute_percentile(&response_times, 99.0).map(round_2);
+
+    let mut outliers: Vec<MonitorRecord> = if let Some(p50) = p50_raw {
+        let threshold = 1500.0_f64.max(2.5 * p50);
+        monitors
+            .iter()
+            .filter(|m| m.response_time_ms.is_some_and(|rt| rt > threshold))
+            .cloned()
+            .collect()
+    } else {
+        Vec::new()
+    };
+    sort_monitors(
+        &mut outliers,
+        MonitorSortField::ResponseTime,
+        SortOrder::Desc,
+    );
+
+    let mut failing_monitors: Vec<MonitorRecord> = monitors
+        .iter()
+        .filter(|m| m.status.is_issue())
+        .cloned()
+        .collect();
+    sort_monitors(
+        &mut failing_monitors,
+        MonitorSortField::Status,
+        SortOrder::Asc,
+    );
+
+    let mut slowest_pool: Vec<MonitorRecord> = monitors
+        .into_iter()
+        .filter(|m| m.response_time_ms.is_some() && (!only_issues || m.status.is_issue()))
+        .collect();
+    sort_monitors(
+        &mut slowest_pool,
+        MonitorSortField::ResponseTime,
+        SortOrder::Desc,
+    );
+    slowest_pool.truncate(5);
+
+    DashboardOverview {
+        total_monitors,
+        up,
+        down,
+        trouble,
+        critical,
+        maintenance,
+        suspended,
+        health_pct,
+        avg_response_time_ms,
+        p50_response_time_ms,
+        p95_response_time_ms,
+        p99_response_time_ms,
+        outliers,
+        failing_monitors,
+        slowest_monitors: slowest_pool,
+        cache_hit,
+        fetched_at: Some(fetched_at.to_rfc3339()),
+    }
+}
+
+pub(crate) fn compute_dashboard_by_group_sync(
+    monitors: Vec<MonitorRecord>,
+    groups: &HashMap<String, String>,
+    sort_by: DashboardSortField,
+    order: SortOrder,
+) -> Vec<DashboardGroupSummary> {
+    let mut buckets: HashMap<String, (String, Vec<MonitorRecord>)> =
+        HashMap::with_capacity(groups.len() + 1);
+    for (gid, gname) in groups {
+        buckets.insert(gid.clone(), (gname.clone(), Vec::new()));
+    }
+
+    for m in monitors {
+        if m.group_ids.is_empty() {
+            buckets
+                .entry("ungrouped".to_string())
+                .or_insert_with(|| ("Ungrouped".to_string(), Vec::new()))
+                .1
+                .push(m);
+        } else {
+            for (idx, gid) in m.group_ids.iter().enumerate() {
+                let gname = groups
+                    .get(gid)
+                    .cloned()
+                    .or_else(|| m.group_names.get(idx).cloned())
+                    .unwrap_or_else(|| gid.clone());
+                buckets
+                    .entry(gid.clone())
+                    .or_insert_with(|| (gname, Vec::new()))
+                    .1
+                    .push(m.clone());
+            }
+        }
+    }
+
+    let mut summaries: Vec<DashboardGroupSummary> = buckets
+        .into_iter()
+        .filter(|(_, (_, list))| !list.is_empty())
+        .map(|(bucket_id, (bucket_name, list))| {
+            build_dashboard_summary(bucket_id, bucket_name, &list)
+        })
+        .collect();
+
+    sort_dashboard_summaries(&mut summaries, sort_by, order);
+    summaries
+}
+
+pub(crate) fn compute_dashboard_by_type_sync(
+    monitors: Vec<MonitorRecord>,
+    sort_by: DashboardSortField,
+    order: SortOrder,
+) -> Vec<DashboardGroupSummary> {
+    let mut buckets: HashMap<String, Vec<MonitorRecord>> = HashMap::new();
+    for m in monitors {
+        let key = if m.monitor_type.trim().is_empty() {
+            "UNKNOWN".to_string()
+        } else {
+            m.monitor_type.to_uppercase()
+        };
+        buckets.entry(key).or_default().push(m);
+    }
+
+    let mut summaries: Vec<DashboardGroupSummary> = buckets
+        .into_iter()
+        .map(|(ty, list)| build_dashboard_summary(ty.clone(), ty, &list))
+        .collect();
+
+    sort_dashboard_summaries(&mut summaries, sort_by, order);
+    summaries
 }
 
 /// Computes linear-interpolated percentile (`0.0..=100.0`) from a non-empty sorted slice.

@@ -5,8 +5,12 @@ use std::sync::Arc;
 use rmcp::handler::server::router::prompt::PromptRouter;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig};
-use rmcp::{ErrorData, ServerHandler, prompt_handler, tool, tool_handler, tool_router};
+use rmcp::model::{
+    CallToolResult, ContentBlock, Implementation, InitializeRequestParams, InitializeResult,
+    ServerCapabilities, ServerConfig,
+};
+use rmcp::service::RequestContext;
+use rmcp::{ErrorData, RoleServer, ServerHandler, prompt_handler, tool, tool_handler, tool_router};
 use serde::Serialize;
 
 use crate::api::phase1_endpoints::parse_period_or_default;
@@ -871,6 +875,17 @@ impl ServerHandler for Site24x7McpServer {
         )
         .with_server_info(Implementation::new("s247", env!("CARGO_PKG_VERSION")))
         .with_instructions(SERVER_INSTRUCTIONS)
+    }
+
+    fn initialize(
+        &self,
+        request: InitializeRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> impl std::future::Future<Output = Result<InitializeResult, ErrorData>> + Send + '_ {
+        context.peer.set_peer_info(request.clone());
+        // Non-blocking background TLS 1.3 + HTTP/2 + Keychain warm-up (zero stale API calls).
+        self.service.client().spawn_warmup();
+        std::future::ready(self.negotiate_initialize(&request))
     }
 }
 

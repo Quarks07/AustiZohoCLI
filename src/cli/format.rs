@@ -1695,11 +1695,17 @@ fn render_table<T: Tabular>(rows: &[T], columns: &[String]) -> String {
         .load_style(UTF8_FULL_CONDENSED)
         .set_content_arrangement(ContentArrangement::Dynamic);
 
-    let headers: Vec<String> = columns.iter().map(|c| humanize_header(c)).collect();
+    let mut headers = Vec::with_capacity(columns.len());
+    for c in columns {
+        headers.push(humanize_header(c));
+    }
     table.set_header(headers);
 
     for row in rows {
-        let cells: Vec<String> = columns.iter().map(|c| row.cell_value(c)).collect();
+        let mut cells = Vec::with_capacity(columns.len());
+        for c in columns {
+            cells.push(row.cell_value(c));
+        }
         table.add_row(cells);
     }
 
@@ -1707,12 +1713,17 @@ fn render_table<T: Tabular>(rows: &[T], columns: &[String]) -> String {
 }
 
 fn render_csv<T: Tabular>(rows: &[T], columns: &[String]) -> Result<String, AppError> {
-    let mut wtr = csv::Writer::from_writer(Vec::new());
+    let buf = Vec::with_capacity(rows.len().saturating_mul(columns.len() * 16).max(256));
+    let mut wtr = csv::Writer::from_writer(buf);
     wtr.write_record(columns)
         .map_err(|e| AppError::Other(e.into()))?;
 
+    let mut cells = Vec::with_capacity(columns.len());
     for row in rows {
-        let cells: Vec<String> = columns.iter().map(|c| row.cell_value(c)).collect();
+        cells.clear();
+        for c in columns {
+            cells.push(row.cell_value(c));
+        }
         wtr.write_record(&cells)
             .map_err(|e| AppError::Other(e.into()))?;
     }

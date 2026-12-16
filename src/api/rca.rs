@@ -3142,10 +3142,13 @@ impl Site24x7Service {
     ) -> Result<FullRcaReport, AppError> {
         let days_clamped = days.unwrap_or(30).clamp(30, 90);
         let hours_clamped = activity_hours.unwrap_or(24).clamp(1, 720);
+        let force_refresh = refresh.unwrap_or(false);
+        if force_refresh {
+            self.invalidate_cache().await;
+        }
 
-        let (monitors, cache_hit, fetched_at) = self
-            .load_enriched_monitors_cached(refresh.unwrap_or(false))
-            .await?;
+        let (monitors, cache_hit, fetched_at) =
+            self.load_enriched_monitors_cached(force_refresh).await?;
         let target = find_monitor(&monitors, monitor_id)?.clone();
 
         let mut warnings = Vec::new();

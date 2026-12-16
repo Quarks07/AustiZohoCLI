@@ -1,4 +1,5 @@
 use clap::Parser;
+use mimalloc::MiMalloc;
 use tracing_subscriber::EnvFilter;
 
 use s247::api::AccountAlert;
@@ -6,13 +7,30 @@ use s247::cli;
 use s247::cli::args::{Cli, OutputFormat};
 use s247::error::AppError;
 
-#[tokio::main(flavor = "current_thread")]
-async fn main() {
+#[global_allocator]
+static GLOBAL: MiMalloc = MiMalloc;
+
+fn main() {
+    // Parse CLI first so --help and --version exit immediately without initializing tracing or Tokio.
     let parsed = Cli::parse();
     init_tracing(parsed.verbose);
     let output_format = parsed.format;
 
-    if let Err(err) = cli::dispatch(parsed).await {
+    let result = match cli::try_dispatch_sync(&parsed) {
+        Ok(Some(())) => Ok(()),
+        Ok(None) => match tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(rt) => rt.block_on(cli::dispatch(parsed)),
+            Err(err) => Err(AppError::Other(anyhow::anyhow!(
+                "Failed to build async runtime: {err}"
+            ))),
+        },
+        Err(err) => Err(err),
+    };
+
+    if let Err(err) = result {
         if matches!(&err, AppError::Io(io_err) if io_err.kind() == std::io::ErrorKind::BrokenPipe) {
             std::process::exit(0);
         }

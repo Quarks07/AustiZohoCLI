@@ -9,12 +9,19 @@ use crate::error::AppError;
 
 use self::args::{Cli, Commands};
 use self::handlers::{
-    build_service, handle_anomalies, handle_auth, handle_dashboard, handle_domain_ops,
-    handle_events, handle_mcp, handle_monitors, handle_ops, handle_org, handle_problems,
-    handle_rca, handle_reports, handle_security,
+    build_service, handle_anomalies, handle_auth, handle_daemon, handle_dashboard,
+    handle_domain_ops, handle_events, handle_mcp, handle_monitors, handle_ops, handle_org,
+    handle_problems, handle_rca, handle_reports, handle_security,
 };
 
-/// Dispatches the parsed CLI command to its corresponding handler.
+/// Synchronous zero-Tokio fast path for offline catalog commands, dry-run previews,
+/// and fresh 30-second disk-cache hits.
+pub fn try_dispatch_sync(cli: &Cli) -> Result<Option<()>, AppError> {
+    self::format::set_force_pretty_json(cli.pretty);
+    crate::cache::try_run_sync_command(cli)
+}
+
+/// Dispatches the parsed CLI command to its corresponding async handler.
 pub async fn dispatch(cli: Cli) -> Result<(), AppError> {
     self::format::set_force_pretty_json(cli.pretty);
     match &cli.command {
@@ -87,6 +94,7 @@ pub async fn dispatch(cli: Cli) -> Result<(), AppError> {
             let config = AppConfig::load(cli.dc)?;
             handle_mcp(&cli, &config, mcp_args).await
         }
+        Commands::Daemon(daemon_args) => handle_daemon(&cli, daemon_args).await,
     }
 }
 

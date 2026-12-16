@@ -51,6 +51,7 @@ pub struct AuthManager {
     config: AppConfig,
     store: Box<dyn TokenStore>,
     http: std::sync::OnceLock<reqwest::Client>,
+    memory_bundle: std::sync::RwLock<Option<TokenBundle>>,
     refresh_lock: tokio::sync::Mutex<()>,
     #[cfg(test)]
     token_url_override: Option<String>,
@@ -69,10 +70,43 @@ impl AuthManager {
             config,
             store,
             http: std::sync::OnceLock::new(),
+            memory_bundle: std::sync::RwLock::new(None),
             refresh_lock: tokio::sync::Mutex::new(()),
             #[cfg(test)]
             token_url_override: None,
         })
+    }
+
+    /// Returns a cached non-expired token from RAM without any OS Keychain/file IPC, if present.
+    pub fn try_cached_valid_token(&self) -> Option<ValidToken> {
+        let guard = self.memory_bundle.read().ok()?;
+        let bundle = guard.as_ref()?;
+        if !bundle.is_expired_with_buffer(TOKEN_EXPIRY_BUFFER_SECS) {
+            Some(ValidToken::from(bundle))
+        } else {
+            None
+        }
+    }
+
+    /// Blocking Keychain/store load populating the process-wide in-memory token cache.
+    pub fn preload_bundle_blocking(&self) -> Result<Option<TokenBundle>, AppError> {
+        if let Ok(guard) = self.memory_bundle.read()
+            && let Some(ref b) = *guard
+            && !b.is_expired_with_buffer(TOKEN_EXPIRY_BUFFER_SECS)
+        {
+            return Ok(Some(b.clone()));
+        }
+        let loaded = self.store.load()?;
+        if let Ok(mut guard) = self.memory_bundle.write() {
+            *guard = loaded.clone();
+        }
+        Ok(loaded)
+    }
+
+    fn set_memory_bundle(&self, bundle: Option<TokenBundle>) {
+        if let Ok(mut guard) = self.memory_bundle.write() {
+            *guard = bundle;
+        }
     }
 
     fn http_client(&self) -> Result<&reqwest::Client, AppError> {
@@ -90,11 +124,15 @@ impl AuthManager {
     }
 
     /// Returns a valid access token while strictly respecting Zoho's token limits:
-    /// - Reuses cached tokens whenever valid outside the 60-second safety buffer.
-    /// - Refreshes via the stored refresh token only when expired or inside the buffer.
+    /// - Reuses cached RAM/store tokens whenever valid outside the 60-second safety buffer.
+    /// - Refreshes via the stored refresh token only when expired or inside the buffer (under `refresh_lock`).
     /// - Initiates interactive OAuth login only if `interactive == true` and no token exists.
     pub async fn ensure_valid_token(&self, interactive: bool) -> Result<ValidToken, AppError> {
-        if let Some(bundle) = self.store.load()? {
+        if let Some(valid) = self.try_cached_valid_token() {
+            return Ok(valid);
+        }
+
+        if let Some(bundle) = self.preload_bundle_blocking()? {
             if !bundle.is_expired_with_buffer(TOKEN_EXPIRY_BUFFER_SECS) {
                 tracing::debug!(
                     dc = %bundle.dc,
@@ -105,10 +143,18 @@ impl AuthManager {
             }
 
             if !bundle.refresh_token.trim().is_empty() {
-                tracing::info!(dc = %bundle.dc, "Cached access token expired or within buffer; refreshing");
-                let http = self.http_client()?;
-                let refreshed = refresh_access_token(http, &self.config, &bundle).await?;
+                let _guard = self.refresh_lock.lock().await;
+                if let Some(valid) = self.try_cached_valid_token() {
+                    return Ok(valid);
+                }
+                let latest = self.preload_bundle_blocking()?.unwrap_or(bundle);
+                if !latest.is_expired_with_buffer(TOKEN_EXPIRY_BUFFER_SECS) {
+                    return Ok(ValidToken::from(&latest));
+                }
+                tracing::info!(dc = %latest.dc, "Cached access token expired or within buffer; refreshing");
+                let refreshed = self.do_refresh(&latest).await?;
                 self.store.save(&refreshed)?;
+                self.set_memory_bundle(Some(refreshed.clone()));
                 return Ok(ValidToken::from(&refreshed));
             }
         }
@@ -127,6 +173,7 @@ impl AuthManager {
         let http = self.http_client()?;
         let bundle = run_browser_oauth_flow(http, &self.config, no_browser).await?;
         self.store.save(&bundle)?;
+        self.set_memory_bundle(Some(bundle.clone()));
         Ok(bundle)
     }
 
@@ -136,6 +183,7 @@ impl AuthManager {
         let existing = self.store.load()?.ok_or(AppError::NotAuthenticated)?;
         let refreshed = self.do_refresh(&existing).await?;
         self.store.save(&refreshed)?;
+        self.set_memory_bundle(Some(refreshed.clone()));
         Ok(refreshed)
     }
 
@@ -150,10 +198,12 @@ impl AuthManager {
         if existing.access_token != failed_access_token
             && !existing.is_expired_with_buffer(TOKEN_EXPIRY_BUFFER_SECS)
         {
+            self.set_memory_bundle(Some(existing.clone()));
             return Ok(ValidToken::from(&existing));
         }
         let refreshed = self.do_refresh(&existing).await?;
         self.store.save(&refreshed)?;
+        self.set_memory_bundle(Some(refreshed.clone()));
         Ok(ValidToken::from(&refreshed))
     }
 
@@ -176,6 +226,7 @@ impl AuthManager {
 
     /// Deletes stored tokens from all configured backends.
     pub fn logout(&self) -> Result<(), AppError> {
+        self.set_memory_bundle(None);
         self.store.delete()
     }
 

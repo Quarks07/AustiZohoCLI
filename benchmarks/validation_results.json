@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-16T05:35:28.453622+00:00",
+  "generated_at": "2026-12-16T06:05:09.891610+00:00",
   "s247_bin": "/Users/austincelestia/.cargo/bin/s247",
   "zoho_cross_check_enabled": false,
   "mcp_tools_verified": 29,
@@ -20,8 +20,8 @@
     },
     {
       "check": "Latency Percentiles (n=46)",
-      "s247_val": "p50=43.0, p95=2429.0, p99=7909.65, mean=553.33",
-      "reference_val": "Python min=3.0, p50=43.0, p95=2429.0, p99=7909.65, mean=553.33",
+      "s247_val": "p50=43.0, p95=856.25, p99=2475.75, mean=237.63",
+      "reference_val": "Python min=4.0, p50=43.0, p95=856.25, p99=2475.75, mean=237.63",
       "match": true
     },
     {
@@ -252,7 +252,7 @@
       "pillar": "Pillar 3: Data Accuracy Parity",
       "name": "Response-time min/p50/p95/p99/mean independent math audit",
       "status": "PASS",
-      "details": "s247=(43.0/2429.0/7909.65) vs python=(43.0/2429.0/7909.65) tol<=0.5ms"
+      "details": "s247=(43.0/856.25/2475.75) vs python=(43.0/856.25/2475.75) tol<=0.5ms"
     },
     {
       "pillar": "Pillar 3: Data Accuracy Parity",

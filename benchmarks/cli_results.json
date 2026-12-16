@@ -1,12 +1,12 @@
 {
-  "generated_at": "2026-12-16T05:35:41.042387+00:00",
+  "generated_at": "2026-12-16T06:05:26.802042+00:00",
   "environment": {
     "os": "Darwin 26.5.2",
     "arch": "arm64",
     "cpu": "Apple M5",
     "binary_path": "/Users/austincelestia/.cargo/bin/s247",
-    "binary_bytes": 11507616,
-    "binary_mb": 10.97,
+    "binary_bytes": 11808160,
+    "binary_mb": 11.26,
     "runs": 5,
     "rca_monitor_id": "77012000000004334"
   },
@@ -16,66 +16,88 @@
       "command": "/Users/austincelestia/.cargo/bin/s247 --help",
       "runs": 5,
       "tool": "python_perf_counter",
-      "min_ms": 9.12,
-      "p50_ms": 9.65,
-      "p95_ms": 10.81,
-      "mean_ms": 9.81,
-      "peak_rss_mb": 8.06
+      "min_ms": 5.56,
+      "p50_ms": 5.78,
+      "p95_ms": 6.67,
+      "mean_ms": 6.04,
+      "peak_rss_mb": 8.47
     },
     {
       "name": "2. Mock dashboard overview",
       "command": "/Users/austincelestia/.cargo/bin/s247 dashboard overview --mock",
       "runs": 5,
       "tool": "python_perf_counter",
-      "min_ms": 11.77,
-      "p50_ms": 12.39,
-      "p95_ms": 16.73,
-      "mean_ms": 13.43,
-      "peak_rss_mb": 10.19
+      "min_ms": 5.77,
+      "p50_ms": 6.01,
+      "p95_ms": 6.2,
+      "mean_ms": 6.03,
+      "peak_rss_mb": 10.34
     },
     {
       "name": "3. Mock 6-subtask full RCA",
       "command": "/Users/austincelestia/.cargo/bin/s247 rca full --mock --monitor mon-103 --days 30",
       "runs": 5,
       "tool": "python_perf_counter",
-      "min_ms": 7.5,
-      "p50_ms": 8.28,
-      "p95_ms": 9.06,
-      "mean_ms": 8.3,
-      "peak_rss_mb": 11.06
+      "min_ms": 6.12,
+      "p50_ms": 6.83,
+      "p95_ms": 7.21,
+      "mean_ms": 6.78,
+      "peak_rss_mb": 11.11
     },
     {
       "name": "4a. Live dashboard overview (cold --refresh)",
       "command": "/Users/austincelestia/.cargo/bin/s247 dashboard overview --refresh",
       "runs": 5,
       "tool": "python_perf_counter",
-      "min_ms": 189.36,
-      "p50_ms": 201.84,
-      "p95_ms": 209.57,
-      "mean_ms": 200.86,
-      "peak_rss_mb": 17.33
+      "min_ms": 189.38,
+      "p50_ms": 194.6,
+      "p95_ms": 200.2,
+      "mean_ms": 194.77,
+      "peak_rss_mb": 18.14
     },
     {
       "name": "4b. Live dashboard overview (warm 30s cache)",
       "command": "/Users/austincelestia/.cargo/bin/s247 dashboard overview",
       "runs": 5,
       "tool": "python_perf_counter",
-      "min_ms": 7.18,
-      "p50_ms": 7.47,
-      "p95_ms": 7.89,
-      "mean_ms": 7.57,
-      "peak_rss_mb": 11.06
+      "min_ms": 6.74,
+      "p50_ms": 7.3,
+      "p95_ms": 7.7,
+      "mean_ms": 7.19,
+      "peak_rss_mb": 10.08
     },
     {
       "name": "5. Live 6-subtask full RCA (cold --refresh)",
       "command": "/Users/austincelestia/.cargo/bin/s247 rca full --monitor 77012000000004334 --days 30 --hours 24 --refresh",
       "runs": 5,
       "tool": "python_perf_counter",
-      "min_ms": 437.89,
-      "p50_ms": 465.13,
-      "p95_ms": 507.89,
-      "mean_ms": 473.76,
-      "peak_rss_mb": 19.31
+      "min_ms": 424.46,
+      "p50_ms": 473.79,
+      "p95_ms": 490.44,
+      "mean_ms": 464.6,
+      "peak_rss_mb": 19.73
+    },
+    {
+      "name": "4c. Live dashboard overview (daemon --refresh)",
+      "command": "/Users/austincelestia/.cargo/bin/s247 dashboard overview --refresh",
+      "runs": 5,
+      "tool": "python_perf_counter",
+      "min_ms": 87.61,
+      "p50_ms": 97.6,
+      "p95_ms": 107.46,
+      "mean_ms": 96.8,
+      "peak_rss_mb": 11.81
+    },
+    {
+      "name": "5b. Live 6-subtask full RCA (daemon --refresh)",
+      "command": "/Users/austincelestia/.cargo/bin/s247 rca full --monitor 77012000000004334 --days 30 --hours 24 --refresh",
+      "runs": 5,
+      "tool": "python_perf_counter",
+      "min_ms": 340.14,
+      "p50_ms": 367.17,
+      "p95_ms": 457.78,
+      "mean_ms": 385.63,
+      "peak_rss_mb": 13.61
     }
   ],
   "sequential_curl_rest": {
@@ -91,9 +113,9 @@
       "/Users/austincelestia/.cargo/bin/s247 events list --refresh --limit 10 --format json"
     ],
     "runs": 5,
-    "min_ms": 559.82,
-    "p50_ms": 565.09,
-    "p95_ms": 571.97,
-    "mean_ms": 566.1
+    "min_ms": 554.4,
+    "p50_ms": 610.24,
+    "p95_ms": 637.57,
+    "mean_ms": 608.24
   }
 }

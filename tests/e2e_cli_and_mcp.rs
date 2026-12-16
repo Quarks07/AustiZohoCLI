@@ -1052,4 +1052,12 @@ fn cli_phase1_subcommands_and_segment_type_validation() {
         .expect("run busy-hours segment 0");
     assert!(!bad_seg.status.success());
     assert!(String::from_utf8_lossy(&bad_seg.stderr).contains("segment_type"));
+
+    let daemon_st = Command::new(bin_path())
+        .args(["daemon", "status", "--format", "json"])
+        .output()
+        .expect("daemon status");
+    assert!(daemon_st.status.success());
+    let daemon_val: Value = serde_json::from_slice(&daemon_st.stdout).expect("daemon json");
+    assert!(daemon_val["running"].is_boolean());
 }
