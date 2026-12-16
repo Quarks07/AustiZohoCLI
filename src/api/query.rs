@@ -302,16 +302,17 @@ pub(crate) fn score_tokenized_match_ci(
     tokens_lc: &[String],
 ) -> SearchScore {
     let exact = haystacks.iter().any(|h| contains_ascii_ci(h, raw_query_lc));
-    let primary = &haystacks[..primary_count.min(haystacks.len())];
+    let (primary, rest) = haystacks.split_at(primary_count.min(haystacks.len()));
     let mut exact_tok_hits = 0usize;
     let mut primary_hits = 0usize;
     let mut total_hits = 0usize;
 
+    // `rest` instead of all haystacks: each `||` branch only runs after `primary` missed.
     for tok in tokens_lc {
         let pri_exact = slice_matches_exact_ci(primary, tok);
-        let any_exact = pri_exact || slice_matches_exact_ci(haystacks, tok);
+        let any_exact = pri_exact || slice_matches_exact_ci(rest, tok);
         let pri_stem = !pri_exact && slice_matches_stemmed_ci(primary, tok);
-        let any_stem = !any_exact && (pri_stem || slice_matches_stemmed_ci(haystacks, tok));
+        let any_stem = !any_exact && (pri_stem || slice_matches_stemmed_ci(rest, tok));
 
         if any_exact {
             exact_tok_hits += 1;
@@ -412,37 +413,72 @@ pub fn sort_monitors<T: Borrow<MonitorRecord>>(
     sort_by: MonitorSortField,
     order: SortOrder,
 ) {
-    items.sort_by(|a, b| {
-        let (a, b) = (a.borrow(), b.borrow());
-        let primary = match sort_by {
-            MonitorSortField::Name => order.apply(cmp_ascii_ci(&a.name, &b.name)),
-            MonitorSortField::Status => {
-                order.apply(a.status.severity_rank().cmp(&b.status.severity_rank()))
-            }
-            MonitorSortField::Type => order.apply(cmp_ascii_ci(&a.monitor_type, &b.monitor_type)),
-            MonitorSortField::ResponseTime => {
-                compare_opt_f64_none_last(a.response_time_ms, b.response_time_ms, order)
-            }
-            MonitorSortField::LastPolled => {
-                compare_opt_str_none_last(a.last_polled.as_deref(), b.last_polled.as_deref(), order)
-            }
-            MonitorSortField::Group => {
-                let ag = a
-                    .group_names
-                    .first()
-                    .or_else(|| a.group_ids.first())
-                    .map_or("", String::as_str);
-                let bg = b
-                    .group_names
-                    .first()
-                    .or_else(|| b.group_ids.first())
-                    .map_or("", String::as_str);
-                order.apply(cmp_ascii_ci(ag, bg))
-            }
-        };
+    items.sort_by(|a, b| monitor_cmp(a.borrow(), b.borrow(), sort_by, order));
+}
 
-        primary.then_with(|| cmp_ascii_ci(&a.name, &b.name))
-    });
+/// Comparator behind `sort_monitors` (a total order: ties fall back to the name).
+fn monitor_cmp(
+    a: &MonitorRecord,
+    b: &MonitorRecord,
+    sort_by: MonitorSortField,
+    order: SortOrder,
+) -> Ordering {
+    let primary = match sort_by {
+        MonitorSortField::Name => order.apply(cmp_ascii_ci(&a.name, &b.name)),
+        MonitorSortField::Status => {
+            order.apply(a.status.severity_rank().cmp(&b.status.severity_rank()))
+        }
+        MonitorSortField::Type => order.apply(cmp_ascii_ci(&a.monitor_type, &b.monitor_type)),
+        MonitorSortField::ResponseTime => {
+            compare_opt_f64_none_last(a.response_time_ms, b.response_time_ms, order)
+        }
+        MonitorSortField::LastPolled => {
+            compare_opt_str_none_last(a.last_polled.as_deref(), b.last_polled.as_deref(), order)
+        }
+        MonitorSortField::Group => {
+            let ag = a
+                .group_names
+                .first()
+                .or_else(|| a.group_ids.first())
+                .map_or("", String::as_str);
+            let bg = b
+                .group_names
+                .first()
+                .or_else(|| b.group_ids.first())
+                .map_or("", String::as_str);
+            order.apply(cmp_ascii_ci(ag, bg))
+        }
+    };
+
+    primary.then_with(|| cmp_ascii_ci(&a.name, &b.name))
+}
+
+/// The first `k` entries of `sort_monitors(items)`, in order, without sorting the rest.
+///
+/// A stable sort orders entries by (comparator, input position); selecting and sorting by
+/// that same pair yields exactly the stable sort's prefix.
+pub fn top_k_monitors<'a>(
+    items: Vec<&'a MonitorRecord>,
+    k: usize,
+    sort_by: MonitorSortField,
+    order: SortOrder,
+) -> Vec<&'a MonitorRecord> {
+    if k >= items.len() {
+        let mut all = items;
+        sort_monitors(&mut all, sort_by, order);
+        return all;
+    }
+    if k == 0 {
+        return Vec::new();
+    }
+    let cmp = |a: &(usize, &MonitorRecord), b: &(usize, &MonitorRecord)| {
+        monitor_cmp(a.1, b.1, sort_by, order).then(a.0.cmp(&b.0))
+    };
+    let mut indexed: Vec<(usize, &'a MonitorRecord)> = items.into_iter().enumerate().collect();
+    indexed.select_nth_unstable_by(k - 1, cmp);
+    indexed.truncate(k);
+    indexed.sort_unstable_by(cmp);
+    indexed.into_iter().map(|(_, m)| m).collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -932,6 +968,72 @@ mod tests {
                     contains_ascii_ci(h, &needle),
                     "hay={h:?} needle={needle:?}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn top_k_monitors_matches_stable_sort_prefix() {
+        let mut rng = Lcg(0x70_9b);
+        let names = ["alpha", "Alpha", "beta", "", "gamma", "BETA"];
+        let statuses = [
+            MonitorStatus::Up,
+            MonitorStatus::Down,
+            MonitorStatus::Trouble,
+            MonitorStatus::Critical,
+        ];
+        for _ in 0..400 {
+            let n = (rng.next() % 40) as usize;
+            let items: Vec<MonitorRecord> = (0..n)
+                .map(|i| {
+                    let pick = |r: &mut Lcg, len: usize| (r.next() % len as u64) as usize;
+                    let rt = match rng.next() % 4 {
+                        0 => None,
+                        v => Some((v * 100) as f64),
+                    };
+                    let polled =
+                        (!rng.next().is_multiple_of(3)).then(|| format!("t{}", rng.next() % 3));
+                    let group = names[pick(&mut rng, names.len())].to_string();
+                    MonitorRecord {
+                        monitor_id: format!("m{i}"),
+                        name: names[pick(&mut rng, names.len())].to_string(),
+                        monitor_type: names[pick(&mut rng, names.len())].to_uppercase(),
+                        status: statuses[pick(&mut rng, statuses.len())],
+                        status_code: 1,
+                        response_time_ms: rt,
+                        last_polled: polled,
+                        duration: None,
+                        group_ids: vec![group.clone()],
+                        group_names: if rng.next().is_multiple_of(2) {
+                            vec![group]
+                        } else {
+                            Vec::new()
+                        },
+                        outage_reason: None,
+                        target: None,
+                    }
+                })
+                .collect();
+            for field in [
+                MonitorSortField::Name,
+                MonitorSortField::Status,
+                MonitorSortField::Type,
+                MonitorSortField::ResponseTime,
+                MonitorSortField::LastPolled,
+                MonitorSortField::Group,
+            ] {
+                for order in [SortOrder::Asc, SortOrder::Desc] {
+                    let mut full: Vec<&MonitorRecord> = items.iter().collect();
+                    sort_monitors(&mut full, field, order);
+                    for k in [0, 1, 2, 5, n / 2, n.saturating_sub(1), n, n + 3] {
+                        let top = top_k_monitors(items.iter().collect(), k, field, order);
+                        let want: Vec<&str> =
+                            full.iter().take(k).map(|m| m.monitor_id.as_str()).collect();
+                        let got: Vec<&str> =
+                            top.iter().take(k).map(|m| m.monitor_id.as_str()).collect();
+                        assert_eq!(got, want, "field={field:?} order={order:?} k={k} n={n}");
+                    }
+                }
             }
         }
     }

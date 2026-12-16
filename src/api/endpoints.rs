@@ -21,7 +21,7 @@ use crate::api::models::{
 use crate::api::query::{
     AvailabilitySortField, DashboardSortField, EventFilter, EventSortField, MonitorFilter,
     MonitorSortField, PaginatedResult, SortOrder, filter_events_at, filter_monitors, paginate,
-    sort_availability_rows, sort_dashboard_summaries, sort_events, sort_monitors,
+    sort_availability_rows, sort_dashboard_summaries, sort_events, sort_monitors, top_k_monitors,
 };
 use crate::api::rca_endpoints::RcaEndpoints;
 use crate::config::RcaEndpointConfig;
@@ -64,6 +64,9 @@ struct MonitorsMemo {
 }
 
 type FlatStatus = (Vec<RawCurrentStatusMonitor>, HashMap<String, String>);
+
+/// Memoized records plus the `/monitor_groups` payload they were built from (if any).
+type MemoHit = (Arc<Vec<MonitorRecord>>, Option<Weak<Vec<RawMonitorGroup>>>);
 
 /// Flattened view of one cached `/current_status` payload (full or slim).
 struct FlattenMemo {
@@ -229,10 +232,11 @@ impl Site24x7Service {
             .load_enriched_monitors_with_meta(refresh.unwrap_or(false))
             .await?;
         let mut refs: Vec<&MonitorRecord> = filter_monitors(fetch.data.iter(), filter);
-        if let Some(col) = sort_by {
-            sort_monitors(&mut refs, col, order);
-        }
         let total = refs.len();
+        if let Some(col) = sort_by {
+            // Only the requested window has to be in sorted order.
+            refs = top_k_monitors(refs, skip.saturating_add(take), col, order);
+        }
         let window = refs.into_iter().skip(skip).take(take).cloned().collect();
         Ok((
             window,
@@ -2089,7 +2093,7 @@ impl Site24x7Service {
         status: &Arc<RawCurrentStatusData>,
         meta: Option<&Arc<Vec<RawMonitorConfig>>>,
         include_groups_api: bool,
-    ) -> Option<(Arc<Vec<MonitorRecord>>, bool)> {
+    ) -> Option<MemoHit> {
         let memo = self.monitors_memo.lock().ok()?;
         let memo = memo.as_ref()?;
         if memo.include_groups_api != include_groups_api
@@ -2098,7 +2102,7 @@ impl Site24x7Service {
         {
             return None;
         }
-        Some((Arc::clone(&memo.records), memo.groups.is_some()))
+        Some((Arc::clone(&memo.records), memo.groups.clone()))
     }
 
     async fn load_monitors_core(
@@ -2124,17 +2128,22 @@ impl Site24x7Service {
 
         // Same inputs as the last build: reuse it. When that build consulted /monitor_groups,
         // fetch it again (same request pattern as before) and reuse only if it is unchanged.
-        if let Some((records, used_groups)) =
+        // Groups fetched while validating the memo; reused below so a rebuild never
+        // requests /monitor_groups twice in one call.
+        let mut prefetched_groups: Option<Option<Arc<Vec<RawMonitorGroup>>>> = None;
+        if let Some((records, built_with_groups)) =
             self.memo_lookup(&status_fetch.data, meta_arc.as_ref(), include_groups_api)
         {
-            let reuse = if used_groups {
-                let groups = self.fetch_monitor_groups_logged(refresh).await;
-                let memo = self.monitors_memo.lock().ok();
-                memo.as_ref()
-                    .and_then(|m| m.as_ref())
-                    .is_some_and(|m| same_opt_arc(m.groups.as_ref(), groups.as_ref()))
-            } else {
-                true
+            // Compare against the groups these `records` were built from (captured with
+            // them), not the current memo, which another call may have replaced meanwhile.
+            let reuse = match built_with_groups {
+                Some(built) => {
+                    let groups = self.fetch_monitor_groups_logged(refresh).await;
+                    let same = same_opt_arc(Some(&built), groups.as_ref());
+                    prefetched_groups = Some(groups);
+                    same
+                }
+                None => true,
             };
             if reuse {
                 return Ok(CacheFetch {
@@ -2170,7 +2179,10 @@ impl Site24x7Service {
                 gids.iter().any(|gid| !merged_groups.contains_key(gid))
             });
             if needs_groups_api {
-                let groups = self.fetch_monitor_groups_logged(refresh).await;
+                let groups = match prefetched_groups.take() {
+                    Some(groups) => groups,
+                    None => self.fetch_monitor_groups_logged(refresh).await,
+                };
                 if let Some(list) = &groups {
                     for g in list.iter() {
                         merged_groups.insert(g.group_id.clone(), g.display_name.clone());
@@ -2727,16 +2739,19 @@ pub(crate) fn compute_dashboard_overview_sync(
         SortOrder::Asc,
     );
 
-    let mut slowest_refs: Vec<&MonitorRecord> = monitors
+    let slowest_refs: Vec<&MonitorRecord> = monitors
         .into_iter()
         .filter(|m| m.response_time_ms.is_some() && (!only_issues || m.status.is_issue()))
         .collect();
-    sort_monitors(
-        &mut slowest_refs,
+    let slowest_pool: Vec<MonitorRecord> = top_k_monitors(
+        slowest_refs,
+        5,
         MonitorSortField::ResponseTime,
         SortOrder::Desc,
-    );
-    let slowest_pool: Vec<MonitorRecord> = slowest_refs.into_iter().take(5).cloned().collect();
+    )
+    .into_iter()
+    .cloned()
+    .collect();
 
     DashboardOverview {
         total_monitors,
@@ -3359,8 +3374,6 @@ fn latest_event_timestamp(events: &[EventRecord]) -> Option<DateTime<Utc>> {
 
 /// Flattens and deduplicates monitors from both top-level `data.monitors` and nested
 /// `data.monitor_groups[].monitors`, preserving group associations and inline group names.
-///
-/// Flattened entries leave `extra` empty: no consumer reads unknown fields from them.
 fn flatten_current_status(
     current: &RawCurrentStatusData,
 ) -> (Vec<RawCurrentStatusMonitor>, HashMap<String, String>) {
@@ -3393,29 +3406,6 @@ fn flatten_current_status(
     (out, inline_groups)
 }
 
-/// Copies every field `flatten_current_status` consumers read; `extra` stays empty.
-fn copy_status_monitor(m: &RawCurrentStatusMonitor) -> RawCurrentStatusMonitor {
-    RawCurrentStatusMonitor {
-        monitor_id: m.monitor_id.clone(),
-        name: m.name.clone(),
-        monitor_type: m.monitor_type.clone(),
-        status: m.status,
-        attribute_value: m.attribute_value,
-        response_time: m.response_time,
-        last_polled_time: m.last_polled_time.clone(),
-        last_polled: m.last_polled.clone(),
-        duration: m.duration.clone(),
-        down_duration: m.down_duration.clone(),
-        group_ids: m.group_ids.clone(),
-        monitor_groups: m.monitor_groups.clone(),
-        outage_reason: m.outage_reason.clone(),
-        down_reason: m.down_reason.clone(),
-        location: m.location.clone(),
-        unit: m.unit.clone(),
-        extra: serde_json::Map::new(),
-    }
-}
-
 fn push_or_merge_monitor<'a>(
     out: &mut Vec<RawCurrentStatusMonitor>,
     by_id: &mut HashMap<&'a str, usize>,
@@ -3434,7 +3424,7 @@ fn push_or_merge_monitor<'a>(
     };
 
     let Some(idx) = existing_idx else {
-        let mut candidate = copy_status_monitor(m);
+        let mut candidate = m.clone();
         if let Some(gid) = extra_gid {
             candidate.group_ids.push(gid.to_string());
         }

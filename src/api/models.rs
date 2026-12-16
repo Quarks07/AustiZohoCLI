@@ -353,8 +353,50 @@ pub struct RawCurrentStatusMonitor {
     pub location: Option<String>,
     #[serde(default, deserialize_with = "deserialize_opt_string_lenient")]
     pub unit: Option<String>,
+    /// Unknown fields: accepted (keeping map-only parsing) but not stored; nothing reads them.
     #[serde(flatten)]
-    pub extra: Map<String, Value>,
+    pub extra: IgnoredFields,
+}
+
+/// Flattened sink that accepts and discards a struct's unnamed fields.
+///
+/// Keeps `#[serde(flatten)]` semantics (the struct still parses only from a JSON object)
+/// without holding a `serde_json::Map` of unknown values per entry. Serializes as nothing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct IgnoredFields;
+
+impl<'de> Deserialize<'de> for IgnoredFields {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct SinkVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for SinkVisitor {
+            type Value = IgnoredFields;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a map")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<IgnoredFields, A::Error> {
+                while map
+                    .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                    .is_some()
+                {}
+                Ok(IgnoredFields)
+            }
+        }
+
+        deserializer.deserialize_map(SinkVisitor)
+    }
+}
+
+impl Serialize for IgnoredFields {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        serializer.serialize_map(Some(0))?.end()
+    }
 }
 
 /// Raw group status block inside `/api/current_status` (when present).
