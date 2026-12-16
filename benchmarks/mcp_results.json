@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-16T06:05:26.892658+00:00",
+  "generated_at": "2026-12-16T07:07:10.923993+00:00",
   "runs": 5,
   "targets": {
     "monitor_id": "77012000000004049",
@@ -17,10 +17,10 @@
         "raw_json_bytes": 29058,
         "estimated_tokens": 7265,
         "latency": {
-          "min_ms": 0.24,
-          "p50_ms": 0.29,
-          "p95_ms": 1.18,
-          "mean_ms": 0.51
+          "min_ms": 0.26,
+          "p50_ms": 0.28,
+          "p95_ms": 0.51,
+          "mean_ms": 0.34
         }
       },
       "zoho_mcp": {
@@ -40,13 +40,13 @@
         "ok_runs": 5,
         "cache_hits": 0,
         "latency": {
-          "min_ms": 88.49,
-          "p50_ms": 93.51,
-          "p95_ms": 189.78,
-          "mean_ms": 116.29
+          "min_ms": 122.1,
+          "p50_ms": 140.44,
+          "p95_ms": 1028.76,
+          "mean_ms": 357.17
         },
-        "payload_bytes": 8973,
-        "estimated_tokens": 2244,
+        "payload_bytes": 8902,
+        "estimated_tokens": 2226,
         "errors": [],
         "upstream_api_calls": 1
       },
@@ -57,13 +57,13 @@
         "ok_runs": 5,
         "cache_hits": 5,
         "latency": {
-          "min_ms": 0.67,
-          "p50_ms": 0.71,
-          "p95_ms": 0.77,
-          "mean_ms": 0.71
+          "min_ms": 0.81,
+          "p50_ms": 0.85,
+          "p95_ms": 1.03,
+          "mean_ms": 0.89
         },
-        "payload_bytes": 8971,
-        "estimated_tokens": 2243,
+        "payload_bytes": 8900,
+        "estimated_tokens": 2225,
         "errors": [],
         "upstream_api_calls": 0
       },
@@ -88,13 +88,13 @@
         "ok_runs": 5,
         "cache_hits": 0,
         "latency": {
-          "min_ms": 58.9,
-          "p50_ms": 66.75,
-          "p95_ms": 82.51,
-          "mean_ms": 70.42
+          "min_ms": 67.02,
+          "p50_ms": 83.07,
+          "p95_ms": 227.21,
+          "mean_ms": 121.37
         },
-        "payload_bytes": 9704,
-        "estimated_tokens": 2426,
+        "payload_bytes": 9711,
+        "estimated_tokens": 2428,
         "errors": [],
         "upstream_api_calls": 1
       },
@@ -105,13 +105,13 @@
         "ok_runs": 5,
         "cache_hits": 5,
         "latency": {
-          "min_ms": 0.26,
-          "p50_ms": 0.27,
-          "p95_ms": 0.3,
-          "mean_ms": 0.28
+          "min_ms": 0.37,
+          "p50_ms": 0.5,
+          "p95_ms": 0.53,
+          "mean_ms": 0.46
         },
-        "payload_bytes": 9703,
-        "estimated_tokens": 2426,
+        "payload_bytes": 9710,
+        "estimated_tokens": 2428,
         "errors": [],
         "upstream_api_calls": 0
       },
@@ -136,13 +136,13 @@
         "ok_runs": 5,
         "cache_hits": 5,
         "latency": {
-          "min_ms": 1.45,
-          "p50_ms": 1.52,
-          "p95_ms": 150.82,
-          "mean_ms": 38.86
+          "min_ms": 1.65,
+          "p50_ms": 2.46,
+          "p95_ms": 128.75,
+          "mean_ms": 34.07
         },
-        "payload_bytes": 3832,
-        "estimated_tokens": 958,
+        "payload_bytes": 3834,
+        "estimated_tokens": 959,
         "errors": [],
         "upstream_api_calls": 4
       },
@@ -163,10 +163,10 @@
         "ok_runs": 5,
         "cache_hits": 0,
         "latency": {
-          "min_ms": 0.39,
-          "p50_ms": 0.43,
-          "p95_ms": 83.68,
-          "mean_ms": 21.24
+          "min_ms": 0.61,
+          "p50_ms": 0.74,
+          "p95_ms": 67.55,
+          "mean_ms": 17.5
         },
         "payload_bytes": 268,
         "estimated_tokens": 67,
@@ -190,10 +190,10 @@
         "ok_runs": 5,
         "cache_hits": 0,
         "latency": {
-          "min_ms": 277.25,
-          "p50_ms": 280.01,
-          "p95_ms": 310.07,
-          "mean_ms": 287.53
+          "min_ms": 384.6,
+          "p50_ms": 427.67,
+          "p95_ms": 2578.0,
+          "mean_ms": 959.18
         },
         "payload_bytes": 6103,
         "estimated_tokens": 1526,
@@ -206,10 +206,10 @@
         "ok_runs": 5,
         "cache_hits": 5,
         "latency": {
-          "min_ms": 1.98,
-          "p50_ms": 2.04,
-          "p95_ms": 2.22,
-          "mean_ms": 2.08
+          "min_ms": 2.05,
+          "p50_ms": 2.08,
+          "p95_ms": 2.63,
+          "mean_ms": 2.27
         },
         "payload_bytes": 6102,
         "estimated_tokens": 1526,
