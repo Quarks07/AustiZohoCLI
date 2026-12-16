@@ -1207,7 +1207,7 @@ impl Site24x7Service {
         };
         let detail_path = format!("/monitors/{mon_id}");
         let detail_fut = client.get::<RawMonitorConfig>(&detail_path);
-        let cached_cfg_fut = client.get_monitors_metadata_cached();
+        let cached_cfg_fut = client.get_monitors_metadata_shared();
 
         let ((warnings, mut source_used, mut extracted), detail_res, cached_cfg_res) =
             tokio::join!(topo_fut, detail_fut, cached_cfg_fut);
@@ -1223,9 +1223,9 @@ impl Site24x7Service {
             }
         }
         if let Ok(list_cfgs) = cached_cfg_res
-            && let Some(matched) = list_cfgs.into_iter().find(|c| c.monitor_id == mon_id)
+            && let Some(matched) = list_cfgs.iter().find(|c| c.monitor_id == mon_id)
         {
-            for dep in matched.dependency_resource_ids {
+            for dep in &matched.dependency_resource_ids {
                 let t = dep.trim().to_string();
                 if !t.is_empty() && t != root_monitor.monitor_id && !config_dep_ids.contains(&t) {
                     config_dep_ids.push(t);
@@ -1341,7 +1341,7 @@ impl Site24x7Service {
 
         let detail_path = format!("/monitors/{mon_id}");
         let detail_fut = client.get::<RawMonitorConfig>(&detail_path);
-        let cached_cfg_fut = client.get_monitors_metadata_cached();
+        let cached_cfg_fut = client.get_monitors_metadata_shared();
         let outages_fut = async {
             let mut w = Vec::new();
             let raw = fetch_outages_with_fallback(
@@ -1388,7 +1388,7 @@ impl Site24x7Service {
 
         let list_cfg: Option<RawMonitorConfig> = cached_cfg_res
             .ok()
-            .and_then(|list| list.into_iter().find(|c| c.monitor_id == mon_id));
+            .and_then(|list| list.iter().find(|c| c.monitor_id == mon_id).cloned());
         let cfg_opt: Option<RawMonitorConfig> = detail_res.ok().or_else(|| list_cfg.clone());
 
         // Strictly conditional Azure Activity Logs fetch: ONLY for Azure monitors!
@@ -2618,7 +2618,7 @@ impl Site24x7Service {
         };
         let detail_path = format!("/monitors/{target_id}");
         let detail_fut = client.get::<RawMonitorConfig>(&detail_path);
-        let cfg_fut = client.get_monitors_metadata_cached();
+        let cfg_fut = client.get_monitors_metadata_shared();
 
         let ((raw_automations, warnings), detail_res, cfg_res) =
             tokio::join!(auto_fut, detail_fut, cfg_fut);
@@ -2634,7 +2634,7 @@ impl Site24x7Service {
             }
         }
         if let Ok(cfgs) = cfg_res {
-            for cfg in cfgs {
+            for cfg in cfgs.iter() {
                 for aid in cfg.extract_action_ids() {
                     mapped_by_action
                         .entry(aid)

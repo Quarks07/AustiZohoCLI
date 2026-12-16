@@ -39,9 +39,9 @@ struct CachedEntry<T> {
 
 #[derive(Debug, Default)]
 struct ServiceTtlCache {
-    current_status: Option<CachedEntry<RawCurrentStatusData>>,
-    current_status_slim: Option<CachedEntry<RawCurrentStatusData>>,
-    monitor_groups: Option<CachedEntry<Vec<RawMonitorGroup>>>,
+    current_status: Option<CachedEntry<Arc<RawCurrentStatusData>>>,
+    current_status_slim: Option<CachedEntry<Arc<RawCurrentStatusData>>>,
+    monitor_groups: Option<CachedEntry<Arc<Vec<RawMonitorGroup>>>>,
     location_names: Option<CachedEntry<HashMap<String, String>>>,
 }
 
@@ -266,7 +266,7 @@ impl Site24x7Service {
         );
         let status_fetch = status_res?;
         let current = status_fetch.data;
-        let groups_opt = groups_res.ok().map(|g| g.data);
+        let groups_opt = groups_res.ok().map(|g| Arc::unwrap_or_clone(g.data));
         Ok(build_monitor_groups_sync(&current, groups_opt))
     }
 
@@ -1598,7 +1598,7 @@ impl Site24x7Service {
     async fn fetch_current_status(
         &self,
         refresh: bool,
-    ) -> Result<CacheFetch<RawCurrentStatusData>, AppError> {
+    ) -> Result<CacheFetch<Arc<RawCurrentStatusData>>, AppError> {
         if !refresh {
             let guard = self.cache.read().await;
             if let Some(entry) = guard
@@ -1648,6 +1648,7 @@ impl Site24x7Service {
                     FLEET_DISK_CACHE_TTL_SECS,
                 )
             {
+                let value = Arc::new(value);
                 {
                     let mut guard = self.cache.write().await;
                     guard.current_status = Some(CachedEntry {
@@ -1680,6 +1681,7 @@ impl Site24x7Service {
         let fetched_at = Utc::now();
         self.client
             .write_fleet_disk_cache("current_status", &value, fetched_at);
+        let value = Arc::new(value);
         {
             let mut guard = self.cache.write().await;
             guard.current_status = Some(CachedEntry {
@@ -1702,7 +1704,7 @@ impl Site24x7Service {
     async fn fetch_current_status_slim(
         &self,
         refresh: bool,
-    ) -> Result<CacheFetch<RawCurrentStatusData>, AppError> {
+    ) -> Result<CacheFetch<Arc<RawCurrentStatusData>>, AppError> {
         if !refresh {
             let guard = self.cache.read().await;
             if let Some(entry) = guard
@@ -1761,6 +1763,7 @@ impl Site24x7Service {
                     )
                 })
             {
+                let value = Arc::new(value);
                 {
                     let mut guard = self.cache.write().await;
                     guard.current_status_slim = Some(CachedEntry {
@@ -1795,6 +1798,7 @@ impl Site24x7Service {
         let fetched_at = Utc::now();
         self.client
             .write_fleet_disk_cache("current_status_slim", &value, fetched_at);
+        let value = Arc::new(value);
         {
             let mut guard = self.cache.write().await;
             guard.current_status_slim = Some(CachedEntry {
@@ -1844,7 +1848,7 @@ impl Site24x7Service {
     async fn fetch_monitor_groups(
         &self,
         refresh: bool,
-    ) -> Result<CacheFetch<Vec<RawMonitorGroup>>, AppError> {
+    ) -> Result<CacheFetch<Arc<Vec<RawMonitorGroup>>>, AppError> {
         if !refresh {
             let guard = self.cache.read().await;
             if let Some(entry) = guard
@@ -1882,6 +1886,7 @@ impl Site24x7Service {
                     FLEET_DISK_CACHE_TTL_SECS,
                 )
             {
+                let value = Arc::new(value);
                 let mut guard = self.cache.write().await;
                 guard.monitor_groups = Some(CachedEntry {
                     value: value.clone(),
@@ -1905,6 +1910,7 @@ impl Site24x7Service {
         let fetched_at = Utc::now();
         self.client
             .write_fleet_disk_cache("monitor_groups", &value, fetched_at);
+        let value = Arc::new(value);
         {
             let mut guard = self.cache.write().await;
             guard.monitor_groups = Some(CachedEntry {
@@ -1948,16 +1954,14 @@ impl Site24x7Service {
     ) -> Result<CacheFetch<Vec<MonitorRecord>>, AppError> {
         let (status_res, meta_res) = tokio::join!(
             self.fetch_current_status(refresh),
-            self.client.get_monitors_metadata_cached(),
+            self.client.get_monitors_metadata_shared(),
         );
         let status_fetch = status_res?;
         let (flattened, inline_groups) = flatten_current_status(&status_fetch.data);
 
-        let metadata_map: HashMap<String, RawMonitorConfig> = match meta_res {
-            Ok(list) => list
-                .into_iter()
-                .map(|m| (m.monitor_id.clone(), m))
-                .collect(),
+        let metadata_list = meta_res;
+        let metadata_map: HashMap<&str, &RawMonitorConfig> = match &metadata_list {
+            Ok(list) => list.iter().map(|m| (m.monitor_id.as_str(), m)).collect(),
             Err(err) => {
                 tracing::debug!(
                     error = %err,
@@ -1976,7 +1980,7 @@ impl Site24x7Service {
                     &raw.group_ids
                 } else if !raw.monitor_groups.is_empty() {
                     &raw.monitor_groups
-                } else if let Some(cfg) = metadata_map.get(&raw.monitor_id) {
+                } else if let Some(cfg) = metadata_map.get(raw.monitor_id.as_str()) {
                     &cfg.monitor_groups
                 } else {
                     return false;
@@ -1999,7 +2003,7 @@ impl Site24x7Service {
                 raw.monitor_groups
             };
 
-            let meta = metadata_map.get(&raw.monitor_id);
+            let meta = metadata_map.get(raw.monitor_id.as_str()).copied();
             if group_ids.is_empty()
                 && let Some(cfg) = meta
             {
@@ -2045,8 +2049,8 @@ impl Site24x7Service {
         match self.fetch_monitor_groups(refresh).await {
             Ok(groups) => groups
                 .data
-                .into_iter()
-                .map(|g| (g.group_id, g.display_name))
+                .iter()
+                .map(|g| (g.group_id.clone(), g.display_name.clone()))
                 .collect(),
             Err(err) => {
                 tracing::debug!(error = %err, "Failed to load /monitor_groups map");

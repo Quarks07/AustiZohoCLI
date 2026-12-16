@@ -44,6 +44,14 @@ struct DiskMonitorsCache {
     monitors: Vec<RawMonitorConfig>,
 }
 
+/// Borrowing twin of [`DiskMonitorsCache`] that serializes to the same JSON without
+/// cloning the monitor list.
+#[derive(Serialize)]
+struct DiskMonitorsCacheRef<'a> {
+    cached_at_unix_secs: u64,
+    monitors: &'a [RawMonitorConfig],
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct DiskFleetCache<T> {
     cached_at_unix_secs: u64,
@@ -54,7 +62,7 @@ struct DiskFleetCache<T> {
 #[derive(Debug, Clone)]
 struct MemoryMonitorsCache {
     cached_at_unix_secs: u64,
-    monitors: Vec<RawMonitorConfig>,
+    monitors: Arc<Vec<RawMonitorConfig>>,
 }
 
 #[derive(Debug, Clone)]
@@ -945,6 +953,16 @@ impl Site24x7Client {
 
     /// Fetches `/api/monitors` metadata using the 5-minute memory + disk cache to preserve API quota.
     pub async fn get_monitors_metadata_cached(&self) -> Result<Vec<RawMonitorConfig>, AppError> {
+        self.get_monitors_metadata_shared()
+            .await
+            .map(Arc::unwrap_or_clone)
+    }
+
+    /// Same as [`Self::get_monitors_metadata_cached`], but hands out the cached list itself
+    /// instead of a deep copy, so read-only callers never duplicate the fleet metadata.
+    pub async fn get_monitors_metadata_shared(
+        &self,
+    ) -> Result<Arc<Vec<RawMonitorConfig>>, AppError> {
         let now = unix_now_secs();
 
         if let Ok(guard) = self.memory_cache.read()
@@ -955,7 +973,7 @@ impl Site24x7Client {
                 count = cached.monitors.len(),
                 "Using in-memory monitors metadata cache"
             );
-            return Ok(cached.monitors.clone());
+            return Ok(Arc::clone(&cached.monitors));
         }
 
         if let Some(ref cache_path) = self.disk_cache_path
@@ -967,28 +985,29 @@ impl Site24x7Client {
                 count = disk_cached.len(),
                 "Using disk monitors metadata cache"
             );
+            let disk_cached = Arc::new(disk_cached);
             if let Ok(mut guard) = self.memory_cache.write() {
                 *guard = Some(MemoryMonitorsCache {
                     cached_at_unix_secs: now,
-                    monitors: disk_cached.clone(),
+                    monitors: Arc::clone(&disk_cached),
                 });
             }
             return Ok(disk_cached);
         }
 
-        let monitors: Vec<RawMonitorConfig> = self.get("/monitors").await?;
+        let monitors: Arc<Vec<RawMonitorConfig>> = Arc::new(self.get("/monitors").await?);
 
         if let Ok(mut guard) = self.memory_cache.write() {
             *guard = Some(MemoryMonitorsCache {
                 cached_at_unix_secs: now,
-                monitors: monitors.clone(),
+                monitors: Arc::clone(&monitors),
             });
         }
 
         if let Some(ref cache_path) = self.disk_cache_path {
-            let payload = DiskMonitorsCache {
+            let payload = DiskMonitorsCacheRef {
                 cached_at_unix_secs: now,
-                monitors: monitors.clone(),
+                monitors: &monitors,
             };
             if let Ok(bytes) = serde_json::to_vec(&payload) {
                 if let Some(parent) = cache_path.parent() {
