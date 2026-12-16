@@ -1,24 +1,41 @@
+#[cfg(unix)]
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::sync::Arc;
+#[cfg(unix)]
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
+#[cfg(unix)]
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+#[cfg(unix)]
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
+#[cfg(unix)]
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+#[cfg(unix)]
 use tokio::net::{UnixListener, UnixStream};
+#[cfg(unix)]
 use tokio::sync::Notify;
 
+#[cfg(unix)]
 use crate::api::Site24x7Client;
+#[cfg(unix)]
 use crate::auth::AuthManager;
-use crate::config::{AppConfig, DataCenter};
+#[cfg(unix)]
+use crate::config::AppConfig;
+use crate::config::DataCenter;
 use crate::error::AppError;
 
 pub const DEFAULT_DAEMON_IDLE_TIMEOUT_SECS: u64 = 300;
+#[cfg(unix)]
 const DAEMON_CACHE_TTL_SECS: u64 = 30;
+#[cfg(unix)]
 const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
+#[cfg(not(unix))]
+const UNSUPPORTED_PLATFORM_MSG: &str = "s247 daemon requires Unix domain sockets (macOS/Linux); the CLI runs standalone direct HTTPS on this platform";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -134,6 +151,7 @@ pub async fn try_proxy_get_async(
     }
 }
 
+#[cfg(unix)]
 async fn send_daemon_request(
     sock_path: &Path,
     req: &DaemonRequest,
@@ -162,6 +180,15 @@ async fn send_daemon_request(
         )));
     }
     Ok(serde_json::from_str(resp_line.trim())?)
+}
+
+#[cfg(not(unix))]
+async fn send_daemon_request(
+    _sock_path: &Path,
+    _req: &DaemonRequest,
+    _connect_timeout: Duration,
+) -> Result<DaemonResponse, AppError> {
+    Err(AppError::Other(anyhow::anyhow!(UNSUPPORTED_PLATFORM_MSG)))
 }
 
 /// Checks whether the local `s247 daemon` agent is alive over its Unix socket.
@@ -211,6 +238,20 @@ pub async fn start_daemon_detached(
     idle_timeout_secs: u64,
     dc_override: Option<DataCenter>,
 ) -> Result<DaemonStatusReport, AppError> {
+    #[cfg(not(unix))]
+    {
+        let _ = (idle_timeout_secs, dc_override);
+        return Err(AppError::Other(anyhow::anyhow!(UNSUPPORTED_PLATFORM_MSG)));
+    }
+    #[cfg(unix)]
+    start_daemon_detached_unix(idle_timeout_secs, dc_override).await
+}
+
+#[cfg(unix)]
+async fn start_daemon_detached_unix(
+    idle_timeout_secs: u64,
+    dc_override: Option<DataCenter>,
+) -> Result<DaemonStatusReport, AppError> {
     let current = check_daemon_status().await;
     if current.running {
         return Ok(current);
@@ -232,7 +273,6 @@ pub async fn start_daemon_detached(
     cmd.stdout(std::process::Stdio::null());
     cmd.stderr(std::process::Stdio::null());
 
-    #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         // Detach child process session cleanly without shell wrapping or unsafe calls.
@@ -304,6 +344,20 @@ pub async fn run_daemon_foreground(
     idle_timeout_secs: u64,
     dc_override: Option<DataCenter>,
 ) -> Result<(), AppError> {
+    #[cfg(not(unix))]
+    {
+        let _ = (idle_timeout_secs, dc_override);
+        return Err(AppError::Other(anyhow::anyhow!(UNSUPPORTED_PLATFORM_MSG)));
+    }
+    #[cfg(unix)]
+    run_daemon_foreground_unix(idle_timeout_secs, dc_override).await
+}
+
+#[cfg(unix)]
+async fn run_daemon_foreground_unix(
+    idle_timeout_secs: u64,
+    dc_override: Option<DataCenter>,
+) -> Result<(), AppError> {
     let sock_path = daemon_socket_path();
     if sock_path.exists() {
         if matches!(
@@ -316,7 +370,6 @@ pub async fn run_daemon_foreground(
     }
 
     let listener = UnixListener::bind(&sock_path)?;
-    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&sock_path, fs::Permissions::from_mode(0o600))?;
@@ -394,6 +447,7 @@ pub async fn run_daemon_foreground(
     Ok(())
 }
 
+#[cfg(unix)]
 async fn handle_daemon_conn(
     stream: UnixStream,
     clients: Arc<tokio::sync::RwLock<HashMap<String, Site24x7Client>>>,
@@ -502,6 +556,7 @@ async fn handle_daemon_conn(
     Ok(())
 }
 
+#[cfg(unix)]
 fn unix_now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -509,7 +564,7 @@ fn unix_now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
