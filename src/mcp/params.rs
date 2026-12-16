@@ -1,8 +1,6 @@
 use std::collections::BTreeMap;
-use std::fmt;
 
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
-use serde::de::{self, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
@@ -12,31 +10,10 @@ pub fn deserialize_opt_string_vec<'de, D>(deserializer: D) -> Result<Option<Vec<
 where
     D: Deserializer<'de>,
 {
-    struct OptStringVecVisitor;
-
-    impl<'de> Visitor<'de> for OptStringVecVisitor {
-        type Value = Option<Vec<String>>;
-
-        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("string array, comma-separated string, or null")
-        }
-
-        fn visit_none<E>(self) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-
-        fn visit_unit<E>(self) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-
-        fn visit_some<D2>(self, deserializer: D2) -> Result<Self::Value, D2::Error>
-        where
-            D2: Deserializer<'de>,
-        {
-            deserializer.deserialize_any(self)
-        }
-
-        fn visit_str<E>(self, s: &str) -> Result<Self::Value, E> {
+    let val = Option::<Value>::deserialize(deserializer)?;
+    match val {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => {
             let items: Vec<String> = s
                 .split(',')
                 .map(str::trim)
@@ -49,19 +26,22 @@ where
                 Ok(Some(items))
             }
         }
-
-        fn visit_string<E: de::Error>(self, s: String) -> Result<Self::Value, E> {
-            self.visit_str(&s)
-        }
-
-        fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
-        where
-            A: SeqAccess<'de>,
-        {
-            let mut items = Vec::with_capacity(seq.size_hint().unwrap_or(0));
-            while let Some(elem) = seq.next_element::<OptStringElem>()? {
-                if let Some(trimmed) = elem.0 {
-                    items.push(trimmed);
+        Some(Value::Array(arr)) => {
+            let mut items = Vec::with_capacity(arr.len());
+            for elem in arr {
+                match elem {
+                    Value::String(s) => {
+                        let trimmed = s.trim();
+                        if !trimmed.is_empty() {
+                            items.push(trimmed.to_owned());
+                        }
+                    }
+                    Value::Null => {}
+                    other => {
+                        return Err(serde::de::Error::custom(format!(
+                            "expected string element in array, got {other}"
+                        )));
+                    }
                 }
             }
             if items.is_empty() {
@@ -70,58 +50,10 @@ where
                 Ok(Some(items))
             }
         }
+        Some(other) => Err(serde::de::Error::custom(format!(
+            "expected string array, comma-separated string, or null; got {other}"
+        ))),
     }
-
-    struct OptStringElem(Option<String>);
-
-    impl<'de> Deserialize<'de> for OptStringElem {
-        fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
-        where
-            D2: Deserializer<'de>,
-        {
-            struct ElemVisitor;
-
-            impl<'de> Visitor<'de> for ElemVisitor {
-                type Value = OptStringElem;
-
-                fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                    f.write_str("string element or null in array")
-                }
-
-                fn visit_none<E>(self) -> Result<Self::Value, E> {
-                    Ok(OptStringElem(None))
-                }
-
-                fn visit_unit<E>(self) -> Result<Self::Value, E> {
-                    Ok(OptStringElem(None))
-                }
-
-                fn visit_str<E>(self, s: &str) -> Result<Self::Value, E> {
-                    let trimmed = s.trim();
-                    if trimmed.is_empty() {
-                        Ok(OptStringElem(None))
-                    } else {
-                        Ok(OptStringElem(Some(trimmed.to_owned())))
-                    }
-                }
-
-                fn visit_string<E>(self, s: String) -> Result<Self::Value, E> {
-                    let trimmed = s.trim();
-                    if trimmed.is_empty() {
-                        Ok(OptStringElem(None))
-                    } else if trimmed.len() == s.len() {
-                        Ok(OptStringElem(Some(s)))
-                    } else {
-                        Ok(OptStringElem(Some(trimmed.to_owned())))
-                    }
-                }
-            }
-
-            deserializer.deserialize_any(ElemVisitor)
-        }
-    }
-
-    deserializer.deserialize_any(OptStringVecVisitor)
 }
 
 /// Deserializes `Vec<String>` accepting `null`, a JSON array of strings, or a comma-separated string.
@@ -198,31 +130,10 @@ pub fn deserialize_opt_string<'de, D>(deserializer: D) -> Result<Option<String>,
 where
     D: Deserializer<'de>,
 {
-    struct OptStringVisitor;
-
-    impl<'de> Visitor<'de> for OptStringVisitor {
-        type Value = Option<String>;
-
-        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("string or null")
-        }
-
-        fn visit_none<E>(self) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-
-        fn visit_unit<E>(self) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-
-        fn visit_some<D2>(self, deserializer: D2) -> Result<Self::Value, D2::Error>
-        where
-            D2: Deserializer<'de>,
-        {
-            deserializer.deserialize_any(self)
-        }
-
-        fn visit_str<E>(self, s: &str) -> Result<Self::Value, E> {
+    let val = Option::<Value>::deserialize(deserializer)?;
+    match val {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => {
             let trimmed = s.trim();
             if trimmed.is_empty() {
                 Ok(None)
@@ -230,36 +141,12 @@ where
                 Ok(Some(trimmed.to_owned()))
             }
         }
-
-        fn visit_string<E>(self, s: String) -> Result<Self::Value, E> {
-            let trimmed = s.trim();
-            if trimmed.is_empty() {
-                Ok(None)
-            } else if trimmed.len() == s.len() {
-                Ok(Some(s))
-            } else {
-                Ok(Some(trimmed.to_owned()))
-            }
-        }
-
-        fn visit_i64<E>(self, n: i64) -> Result<Self::Value, E> {
-            Ok(Some(n.to_string()))
-        }
-
-        fn visit_u64<E>(self, n: u64) -> Result<Self::Value, E> {
-            Ok(Some(n.to_string()))
-        }
-
-        fn visit_f64<E>(self, n: f64) -> Result<Self::Value, E> {
-            Ok(Some(n.to_string()))
-        }
-
-        fn visit_bool<E>(self, b: bool) -> Result<Self::Value, E> {
-            Ok(Some(b.to_string()))
-        }
+        Some(Value::Number(n)) => Ok(Some(n.to_string())),
+        Some(Value::Bool(b)) => Ok(Some(b.to_string())),
+        Some(other) => Err(serde::de::Error::custom(format!(
+            "expected string or null, got {other}"
+        ))),
     }
-
-    deserializer.deserialize_any(OptStringVisitor)
 }
 
 /// Deserializes `Option<usize>` accepting `null`, empty string, integer, or numeric string.
@@ -267,43 +154,18 @@ pub fn deserialize_opt_usize<'de, D>(deserializer: D) -> Result<Option<usize>, D
 where
     D: Deserializer<'de>,
 {
-    struct OptUsizeVisitor;
-
-    impl<'de> Visitor<'de> for OptUsizeVisitor {
-        type Value = Option<usize>;
-
-        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("integer or null")
-        }
-
-        fn visit_none<E>(self) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-
-        fn visit_unit<E>(self) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-
-        fn visit_some<D2>(self, deserializer: D2) -> Result<Self::Value, D2::Error>
-        where
-            D2: Deserializer<'de>,
-        {
-            deserializer.deserialize_any(self)
-        }
-
-        fn visit_u64<E: de::Error>(self, u: u64) -> Result<Self::Value, E> {
+    let val = Option::<Value>::deserialize(deserializer)?;
+    match val {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) => {
+            let u = n.as_u64().ok_or_else(|| {
+                serde::de::Error::custom(format!("expected non-negative integer, got {n}"))
+            })?;
             usize::try_from(u)
                 .map(Some)
-                .map_err(|_| E::custom("integer out of range for usize"))
+                .map_err(|_| serde::de::Error::custom("integer out of range for usize"))
         }
-
-        fn visit_i64<E: de::Error>(self, n: i64) -> Result<Self::Value, E> {
-            let u = u64::try_from(n)
-                .map_err(|_| E::custom(format!("expected non-negative integer, got {n}")))?;
-            self.visit_u64(u)
-        }
-
-        fn visit_str<E: de::Error>(self, s: &str) -> Result<Self::Value, E> {
+        Some(Value::String(s)) => {
             let trimmed = s.trim();
             if trimmed.is_empty() {
                 Ok(None)
@@ -311,16 +173,13 @@ where
                 trimmed
                     .parse::<usize>()
                     .map(Some)
-                    .map_err(|_| E::custom(format!("invalid integer '{trimmed}'")))
+                    .map_err(|_| serde::de::Error::custom(format!("invalid integer '{trimmed}'")))
             }
         }
-
-        fn visit_string<E: de::Error>(self, s: String) -> Result<Self::Value, E> {
-            self.visit_str(&s)
-        }
+        Some(other) => Err(serde::de::Error::custom(format!(
+            "expected integer or null, got {other}"
+        ))),
     }
-
-    deserializer.deserialize_any(OptUsizeVisitor)
 }
 
 /// Deserializes `Option<u32>` accepting `null`, empty string, integer, or numeric string.
@@ -328,43 +187,18 @@ pub fn deserialize_opt_u32<'de, D>(deserializer: D) -> Result<Option<u32>, D::Er
 where
     D: Deserializer<'de>,
 {
-    struct OptU32Visitor;
-
-    impl<'de> Visitor<'de> for OptU32Visitor {
-        type Value = Option<u32>;
-
-        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("integer or null")
-        }
-
-        fn visit_none<E>(self) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-
-        fn visit_unit<E>(self) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-
-        fn visit_some<D2>(self, deserializer: D2) -> Result<Self::Value, D2::Error>
-        where
-            D2: Deserializer<'de>,
-        {
-            deserializer.deserialize_any(self)
-        }
-
-        fn visit_u64<E: de::Error>(self, u: u64) -> Result<Self::Value, E> {
+    let val = Option::<Value>::deserialize(deserializer)?;
+    match val {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) => {
+            let u = n.as_u64().ok_or_else(|| {
+                serde::de::Error::custom(format!("expected non-negative integer, got {n}"))
+            })?;
             u32::try_from(u)
                 .map(Some)
-                .map_err(|_| E::custom("integer out of range for u32"))
+                .map_err(|_| serde::de::Error::custom("integer out of range for u32"))
         }
-
-        fn visit_i64<E: de::Error>(self, n: i64) -> Result<Self::Value, E> {
-            let u = u64::try_from(n)
-                .map_err(|_| E::custom(format!("expected non-negative integer, got {n}")))?;
-            self.visit_u64(u)
-        }
-
-        fn visit_str<E: de::Error>(self, s: &str) -> Result<Self::Value, E> {
+        Some(Value::String(s)) => {
             let trimmed = s.trim();
             if trimmed.is_empty() {
                 Ok(None)
@@ -372,16 +206,13 @@ where
                 trimmed
                     .parse::<u32>()
                     .map(Some)
-                    .map_err(|_| E::custom(format!("invalid integer '{trimmed}'")))
+                    .map_err(|_| serde::de::Error::custom(format!("invalid integer '{trimmed}'")))
             }
         }
-
-        fn visit_string<E: de::Error>(self, s: String) -> Result<Self::Value, E> {
-            self.visit_str(&s)
-        }
+        Some(other) => Err(serde::de::Error::custom(format!(
+            "expected integer or null, got {other}"
+        ))),
     }
-
-    deserializer.deserialize_any(OptU32Visitor)
 }
 
 /// Deserializes `Option<bool>` accepting `null`, empty string, boolean, or `"true"`/`"false"`.
@@ -389,62 +220,28 @@ pub fn deserialize_opt_bool<'de, D>(deserializer: D) -> Result<Option<bool>, D::
 where
     D: Deserializer<'de>,
 {
-    struct OptBoolVisitor;
-
-    impl<'de> Visitor<'de> for OptBoolVisitor {
-        type Value = Option<bool>;
-
-        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("boolean or null")
-        }
-
-        fn visit_none<E>(self) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-
-        fn visit_unit<E>(self) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-
-        fn visit_some<D2>(self, deserializer: D2) -> Result<Self::Value, D2::Error>
-        where
-            D2: Deserializer<'de>,
-        {
-            deserializer.deserialize_any(self)
-        }
-
-        fn visit_bool<E>(self, b: bool) -> Result<Self::Value, E> {
-            Ok(Some(b))
-        }
-
-        fn visit_str<E: de::Error>(self, s: &str) -> Result<Self::Value, E> {
-            let trimmed = s.trim();
+    let val = Option::<Value>::deserialize(deserializer)?;
+    match val {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(b)),
+        Some(Value::String(s)) => {
+            let trimmed = s.trim().to_ascii_lowercase();
             if trimmed.is_empty() {
                 Ok(None)
-            } else if trimmed.eq_ignore_ascii_case("true")
-                || trimmed == "1"
-                || trimmed.eq_ignore_ascii_case("yes")
-            {
-                Ok(Some(true))
-            } else if trimmed.eq_ignore_ascii_case("false")
-                || trimmed == "0"
-                || trimmed.eq_ignore_ascii_case("no")
-            {
-                Ok(Some(false))
             } else {
-                Err(E::custom(format!(
-                    "invalid boolean '{}'",
-                    trimmed.to_ascii_lowercase()
-                )))
+                match trimmed.as_str() {
+                    "true" | "1" | "yes" => Ok(Some(true)),
+                    "false" | "0" | "no" => Ok(Some(false)),
+                    _ => Err(serde::de::Error::custom(format!(
+                        "invalid boolean '{trimmed}'"
+                    ))),
+                }
             }
         }
-
-        fn visit_string<E: de::Error>(self, s: String) -> Result<Self::Value, E> {
-            self.visit_str(&s)
-        }
+        Some(other) => Err(serde::de::Error::custom(format!(
+            "expected boolean or null, got {other}"
+        ))),
     }
-
-    deserializer.deserialize_any(OptBoolVisitor)
 }
 
 /// Deserializes `Option<f64>` accepting `null`, empty string, number, or numeric string.
@@ -452,43 +249,14 @@ pub fn deserialize_opt_f64<'de, D>(deserializer: D) -> Result<Option<f64>, D::Er
 where
     D: Deserializer<'de>,
 {
-    struct OptF64Visitor;
-
-    impl<'de> Visitor<'de> for OptF64Visitor {
-        type Value = Option<f64>;
-
-        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("number or null")
-        }
-
-        fn visit_none<E>(self) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-
-        fn visit_unit<E>(self) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-
-        fn visit_some<D2>(self, deserializer: D2) -> Result<Self::Value, D2::Error>
-        where
-            D2: Deserializer<'de>,
-        {
-            deserializer.deserialize_any(self)
-        }
-
-        fn visit_f64<E>(self, n: f64) -> Result<Self::Value, E> {
-            Ok(Some(n))
-        }
-
-        fn visit_i64<E>(self, n: i64) -> Result<Self::Value, E> {
-            Ok(Some(n as f64))
-        }
-
-        fn visit_u64<E>(self, n: u64) -> Result<Self::Value, E> {
-            Ok(Some(n as f64))
-        }
-
-        fn visit_str<E: de::Error>(self, s: &str) -> Result<Self::Value, E> {
+    let val = Option::<Value>::deserialize(deserializer)?;
+    match val {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) => n
+            .as_f64()
+            .map(Some)
+            .ok_or_else(|| serde::de::Error::custom(format!("invalid float {n}"))),
+        Some(Value::String(s)) => {
             let trimmed = s.trim().trim_end_matches('%').trim();
             if trimmed.is_empty() {
                 Ok(None)
@@ -496,16 +264,13 @@ where
                 trimmed
                     .parse::<f64>()
                     .map(Some)
-                    .map_err(|_| E::custom(format!("invalid float '{trimmed}'")))
+                    .map_err(|_| serde::de::Error::custom(format!("invalid float '{trimmed}'")))
             }
         }
-
-        fn visit_string<E: de::Error>(self, s: String) -> Result<Self::Value, E> {
-            self.visit_str(&s)
-        }
+        Some(other) => Err(serde::de::Error::custom(format!(
+            "expected number or null, got {other}"
+        ))),
     }
-
-    deserializer.deserialize_any(OptF64Visitor)
 }
 
 /// Parameters for `list_monitors`.

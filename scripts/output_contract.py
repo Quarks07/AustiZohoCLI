@@ -287,6 +287,10 @@ def private_env(tmp: Path) -> Dict[str, str]:
     }
     for key in ("home", "tmp"):
         (tmp / key).mkdir(parents=True, exist_ok=True)
+    if os.name == "nt":
+        # Windows known-folder lookup fails unless the AppData folders exist.
+        for sub in ("Roaming", "Local"):
+            (tmp / "home" / "AppData" / sub).mkdir(parents=True, exist_ok=True)
     return env
 
 
