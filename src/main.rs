@@ -9,7 +9,34 @@ use s247::error::AppError;
 #[global_allocator]
 static GLOBAL: MiMalloc = MiMalloc;
 
+/// Lowers mimalloc's default arena footprint before any threads are spawned.
+/// Option indices match `enum mi_option_e` in mimalloc v3 (`libmimalloc-sys` 0.1.49).
+fn configure_allocator() {
+    use std::ffi::{c_int, c_long};
+
+    const MI_OPTION_ARENA_EAGER_COMMIT: c_int = 4;
+    const MI_OPTION_PURGE_DELAY: c_int = 15;
+    const MI_OPTION_ARENA_RESERVE: c_int = 23;
+    const MI_OPTION_ALLOW_THP: c_int = 43;
+    const ARENA_RESERVE_KIB: c_long = 16 * 1024; // 16 MiB instead of 1 GiB
+
+    unsafe extern "C" {
+        fn mi_option_set(option: c_int, value: c_long);
+    }
+
+    // SAFETY: Called once at the very start of `main()` while the process is strictly
+    // single-threaded, satisfying mimalloc's documented thread-safety requirement for
+    // `mi_option_set`. All indices are valid `mi_option_t` variants for mimalloc v3.
+    unsafe {
+        mi_option_set(MI_OPTION_ARENA_EAGER_COMMIT, 0);
+        mi_option_set(MI_OPTION_PURGE_DELAY, 0);
+        mi_option_set(MI_OPTION_ARENA_RESERVE, ARENA_RESERVE_KIB);
+        mi_option_set(MI_OPTION_ALLOW_THP, 0);
+    }
+}
+
 fn main() {
+    configure_allocator();
     // Parse CLI first so --help and --version exit immediately without initializing tracing or Tokio.
     let parsed = Cli::parse();
     init_tracing(parsed.verbose);

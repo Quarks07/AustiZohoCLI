@@ -20,7 +20,7 @@ csv = "1.4.0"
 directories = "6.0.0"
 flate2 = "1.1.11"
 keyring = "4.2.0"
-mimalloc = { version = "0.1.52", default-features = false }
+mimalloc = { version = "0.1.52", default-features = false, features = ["no_thp"] }
 open = "5.4.5"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "http2", "gzip", "brotli", "form"] }
 rmcp = { version = "3.12.1", default-features = false, features = ["server", "macros", "transport-io"] }
