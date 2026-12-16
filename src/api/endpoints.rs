@@ -2347,15 +2347,23 @@ pub(crate) fn build_monitor_groups_sync(
         .map(|m| (m.monitor_id.as_str(), m))
         .collect();
 
+    // One pass over the fleet: group id -> ids of monitors that reference it (via `group_ids`
+    // or `monitor_groups`). Replaces a full fleet scan per group.
+    let mut members_by_group: HashMap<&str, Vec<&str>> = HashMap::new();
+    for m in &flattened {
+        for gid in m.group_ids.iter().chain(m.monitor_groups.iter()) {
+            members_by_group
+                .entry(gid.as_str())
+                .or_default()
+                .push(m.monitor_id.as_str());
+        }
+    }
+
     let mut records = Vec::with_capacity(groups.len());
     for group in groups {
-        let mut member_ids: HashSet<String> = group.monitors.into_iter().collect();
-        for m in &flattened {
-            if m.group_ids.iter().any(|g| g == &group.group_id)
-                || m.monitor_groups.iter().any(|g| g == &group.group_id)
-            {
-                member_ids.insert(m.monitor_id.clone());
-            }
+        let mut member_ids: HashSet<&str> = group.monitors.iter().map(String::as_str).collect();
+        if let Some(ids) = members_by_group.get(group.group_id.as_str()) {
+            member_ids.extend(ids.iter().copied());
         }
 
         let mut up = 0usize;
@@ -2365,7 +2373,7 @@ pub(crate) fn build_monitor_groups_sync(
         let mut maintenance = 0usize;
 
         for mid in &member_ids {
-            if let Some(m) = monitor_map.get(mid.as_str()) {
+            if let Some(m) = monitor_map.get(mid) {
                 match MonitorStatus::from_code(m.status) {
                     MonitorStatus::Up => up += 1,
                     MonitorStatus::Down => down += 1,
@@ -2377,11 +2385,12 @@ pub(crate) fn build_monitor_groups_sync(
             }
         }
 
+        let total_monitors = member_ids.len();
         records.push(MonitorGroupRecord {
             group_id: group.group_id,
             display_name: group.display_name,
             description: group.description,
-            total_monitors: member_ids.len(),
+            total_monitors,
             up,
             down,
             trouble,
