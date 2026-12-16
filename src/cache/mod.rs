@@ -53,13 +53,11 @@ pub fn try_run_sync_command(cli: &Cli) -> Result<Option<()>, AppError> {
                     let ops = filter_operations(Some(domain), None, false, false, None);
                     let write_ops = ops.iter().filter(|op| op.is_write).count();
                     let read_ops = ops.len().saturating_sub(write_ops);
-                    let scopes: BTreeSet<&str> = ops
-                        .iter()
-                        .map(|op| op.account_requirement.as_str())
-                        .collect();
+                    let scopes: BTreeSet<&str> =
+                        ops.iter().map(|op| op.account_requirement).collect();
                     let account_scope = scopes.into_iter().collect::<Vec<_>>().join(", ");
                     rows.push(OpsDomainRow {
-                        domain: domain.clone(),
+                        domain: domain.to_string(),
                         total_ops: *total,
                         read_ops,
                         write_ops,
@@ -192,9 +190,9 @@ fn try_sync_dry_run_ops(
         .map(ToOwned::to_owned);
 
     let res = CatalogRunResult {
-        operation_id: op.id.clone(),
-        domain: op.domain.clone(),
-        method: op.method.clone(),
+        operation_id: op.id.to_string(),
+        domain: op.domain.to_string(),
+        method: op.method.to_string(),
         path: rendered_path.clone(),
         executed: false,
         dry_run: true,
@@ -202,7 +200,7 @@ fn try_sync_dry_run_ops(
         data: None,
         alert: None,
         planned_request: Some(PlannedCatalogRequest {
-            method: op.method.clone(),
+            method: op.method.to_string(),
             path: rendered_path,
             zaaid: zaaid_clean,
             body,

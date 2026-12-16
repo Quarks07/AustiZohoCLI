@@ -859,7 +859,7 @@ impl Site24x7McpServer {
                 .filter(|d| !d.is_empty());
             let valid_domains = valid_domain_slugs();
             let invalid_domain = trimmed_domain
-                .filter(|d| !catalog().domains.contains_key(&d.to_ascii_lowercase()))
+                .filter(|d| !catalog().domains.contains_key_ignore_ascii_case(d))
                 .map(str::to_string);
 
             let matches = filter_operations(

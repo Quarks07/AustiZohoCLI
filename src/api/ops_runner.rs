@@ -98,9 +98,9 @@ impl Site24x7Service {
 
         if !should_execute {
             return Ok(CatalogRunResult {
-                operation_id: op.id.clone(),
-                domain: op.domain.clone(),
-                method: op.method.clone(),
+                operation_id: op.id.to_string(),
+                domain: op.domain.to_string(),
+                method: op.method.to_string(),
                 path: rendered_path.clone(),
                 executed: false,
                 dry_run: true,
@@ -108,7 +108,7 @@ impl Site24x7Service {
                 data: None,
                 alert: None,
                 planned_request: Some(PlannedCatalogRequest {
-                    method: op.method.clone(),
+                    method: op.method.to_string(),
                     path: rendered_path,
                     zaaid: zaaid_clean,
                     body: body.cloned(),
@@ -131,16 +131,16 @@ impl Site24x7Service {
 
         let (status, raw_body) = match self
             .client()
-            .request_raw(&op.method, &rendered_path, body, &extra_headers)
+            .request_raw(op.method, &rendered_path, body, &extra_headers)
             .await
         {
             Ok(pair) => pair,
             Err(err) => {
-                if let Some(alert) = AccountAlert::from_app_error(&err, &op.domain, &op.id) {
+                if let Some(alert) = AccountAlert::from_app_error(&err, op.domain, op.id) {
                     return Ok(CatalogRunResult {
-                        operation_id: op.id.clone(),
-                        domain: op.domain.clone(),
-                        method: op.method.clone(),
+                        operation_id: op.id.to_string(),
+                        domain: op.domain.to_string(),
+                        method: op.method.to_string(),
                         path: rendered_path,
                         executed: false,
                         dry_run: false,
@@ -157,9 +157,9 @@ impl Site24x7Service {
 
         Ok(classify_raw_http_response(
             Some(op),
-            &op.domain,
-            &op.id,
-            &op.method,
+            op.domain,
+            op.id,
+            op.method,
             &rendered_path,
             status,
             &raw_body,
@@ -303,9 +303,9 @@ impl Site24x7Service {
         {
             let unwrapped = parsed.get("data").cloned().unwrap_or(parsed);
             return CatalogRunResult {
-                operation_id: op.id.clone(),
-                domain: op.domain.clone(),
-                method: op.method.clone(),
+                operation_id: op.id.to_string(),
+                domain: op.domain.to_string(),
+                method: op.method.to_string(),
                 path: rendered_path.to_string(),
                 executed: true,
                 dry_run: false,
@@ -318,18 +318,18 @@ impl Site24x7Service {
         }
 
         // Simulate realistic Account Compatibility Alerts in --mock mode for restricted tiers
-        if matches!(op.domain.as_str(), "msp" | "bu") && zaaid.is_none() {
+        if matches!(op.domain, "msp" | "bu") && zaaid.is_none() {
             let alert = AccountAlert::classify_http(
                 Some(op),
-                &op.domain,
-                &op.id,
+                op.domain,
+                op.id,
                 Some(403),
                 r#"{"error_code":1009,"message":"Unauthorized access: account is not an MSP/Business Unit portal."}"#,
             );
             return CatalogRunResult {
-                operation_id: op.id.clone(),
-                domain: op.domain.clone(),
-                method: op.method.clone(),
+                operation_id: op.id.to_string(),
+                domain: op.domain.to_string(),
+                method: op.method.to_string(),
                 path: rendered_path.to_string(),
                 executed: false,
                 dry_run: false,
@@ -342,7 +342,7 @@ impl Site24x7Service {
         }
 
         let is_addon_domain = matches!(
-            op.domain.as_str(),
+            op.domain,
             "servers"
                 | "cloud"
                 | "network"
@@ -358,15 +358,15 @@ impl Site24x7Service {
         if op.account_requirement == "internal" && !is_addon_domain {
             let alert = AccountAlert::classify_http(
                 Some(op),
-                &op.domain,
-                &op.id,
+                op.domain,
+                op.id,
                 Some(401),
                 r#"{"error_code":1121,"message":"The OAuth Scope associated with this OAuth Access Token is not authorized for Site24x7.Internal.All."}"#,
             );
             return CatalogRunResult {
-                operation_id: op.id.clone(),
-                domain: op.domain.clone(),
-                method: op.method.clone(),
+                operation_id: op.id.to_string(),
+                domain: op.domain.to_string(),
+                method: op.method.to_string(),
                 path: rendered_path.to_string(),
                 executed: false,
                 dry_run: false,
@@ -380,9 +380,9 @@ impl Site24x7Service {
 
         if op.account_requirement.starts_with("addon:") || is_addon_domain {
             return CatalogRunResult {
-                operation_id: op.id.clone(),
-                domain: op.domain.clone(),
-                method: op.method.clone(),
+                operation_id: op.id.to_string(),
+                domain: op.domain.to_string(),
+                method: op.method.to_string(),
                 path: rendered_path.to_string(),
                 executed: true,
                 dry_run: false,
@@ -402,9 +402,9 @@ impl Site24x7Service {
         }
 
         CatalogRunResult {
-            operation_id: op.id.clone(),
-            domain: op.domain.clone(),
-            method: op.method.clone(),
+            operation_id: op.id.to_string(),
+            domain: op.domain.to_string(),
+            method: op.method.to_string(),
             path: rendered_path.to_string(),
             executed: true,
             dry_run: false,

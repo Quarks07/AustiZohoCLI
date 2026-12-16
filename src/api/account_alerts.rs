@@ -58,18 +58,16 @@ impl AccountAlert {
                 }
             });
 
-        let acct_req = op
-            .map(|o| o.account_requirement.as_str())
-            .unwrap_or("standard");
-        let scopes_vec: Vec<String> = op.map(|o| o.required_scopes.clone()).unwrap_or_default();
-        let required_scope = if scopes_vec.is_empty() {
+        let acct_req = op.map(|o| o.account_requirement).unwrap_or("standard");
+        let scopes: &[&'static str] = op.map(|o| o.required_scopes).unwrap_or(&[]);
+        let required_scope = if scopes.is_empty() {
             None
         } else {
-            Some(scopes_vec.join(", "))
+            Some(scopes.join(", "))
         };
         let lower_msg = extracted_msg.to_ascii_lowercase();
         let is_internal = acct_req == "internal"
-            || scopes_vec.iter().any(|s| s == "Site24x7.Internal.All")
+            || scopes.contains(&"Site24x7.Internal.All")
             || lower_msg.contains("site24x7.internal.all");
         let is_msp_or_bu = acct_req == "msp" || acct_req == "bu" || matches!(domain, "msp" | "bu");
 

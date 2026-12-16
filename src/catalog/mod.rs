@@ -1,69 +1,108 @@
 use std::collections::{BTreeMap, HashSet};
-use std::io::Read;
-use std::sync::OnceLock;
 
-use flate2::read::GzDecoder;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
-use crate::api::query::{SearchScore, score_tokenized_match, tokenize_search_query};
+use crate::api::query::{SearchScore, score_tokenized_match_ci, tokenize_search_query};
 use crate::error::AppError;
 
-static COMPRESSED_CATALOG: &[u8] = include_bytes!("../../assets/api_catalog.json.gz");
-static CATALOG_CACHE: OnceLock<ApiCatalog> = OnceLock::new();
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 pub struct CatalogParam {
-    pub name: String,
-    #[serde(default)]
+    pub name: &'static str,
     pub required: bool,
-    #[serde(rename = "type", default = "default_param_type")]
-    pub param_type: String,
+    #[serde(rename = "type")]
+    pub param_type: &'static str,
 }
 
-fn default_param_type() -> String {
-    "string".to_string()
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 pub struct CatalogOperation {
-    pub id: String,
-    pub domain: String,
-    pub method: String,
-    pub path: String,
-    pub summary: String,
-    #[serde(default)]
-    pub path_params: Vec<CatalogParam>,
-    #[serde(default)]
-    pub query_params: Vec<CatalogParam>,
-    #[serde(default)]
+    pub id: &'static str,
+    pub domain: &'static str,
+    pub method: &'static str,
+    pub path: &'static str,
+    pub summary: &'static str,
+    pub path_params: &'static [CatalogParam],
+    pub query_params: &'static [CatalogParam],
     pub has_body: bool,
-    #[serde(default)]
-    pub required_scopes: Vec<String>,
-    pub account_requirement: String,
-    #[serde(default)]
+    pub required_scopes: &'static [&'static str],
+    pub account_requirement: &'static str,
     pub is_write: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Sorted static domain-count map that serializes as a JSON object in key order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CatalogDomains(&'static [(&'static str, usize)]);
+
+impl CatalogDomains {
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn get(&self, key: &str) -> Option<&'static usize> {
+        self.0
+            .binary_search_by_key(&key, |(k, _)| *k)
+            .ok()
+            .map(|idx| &self.0[idx].1)
+    }
+
+    pub fn contains_key(&self, key: &str) -> bool {
+        self.get(key).is_some()
+    }
+
+    pub fn contains_key_ignore_ascii_case(&self, key: &str) -> bool {
+        self.0.iter().any(|(k, _)| k.eq_ignore_ascii_case(key))
+    }
+
+    pub fn keys(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.0.iter().map(|(k, _)| *k)
+    }
+
+    pub fn values(&self) -> impl Iterator<Item = &'static usize> + '_ {
+        self.0.iter().map(|(_, v)| v)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&'static str, &'static usize)> + '_ {
+        self.0.iter().map(|(k, v)| (*k, v))
+    }
+}
+
+impl IntoIterator for &CatalogDomains {
+    type Item = (&'static str, &'static usize);
+    type IntoIter = std::iter::Map<
+        std::slice::Iter<'static, (&'static str, usize)>,
+        fn(&'static (&'static str, usize)) -> (&'static str, &'static usize),
+    >;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter().map(|(k, v)| (*k, v))
+    }
+}
+
+impl Serialize for CatalogDomains {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.collect_map(self.0.iter().map(|(k, v)| (*k, *v)))
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
 pub struct ApiCatalog {
     pub schema_version: u32,
     pub total_operations: usize,
-    pub domains: BTreeMap<String, usize>,
-    pub operations: Vec<CatalogOperation>,
+    pub domains: CatalogDomains,
+    pub operations: &'static [CatalogOperation],
 }
 
-/// Lazily decompresses and caches the embedded 884-operation Site24x7 API catalog.
-///
-/// Never runs during CLI startup (`--help` or standard commands), keeping cold latency minimal.
+include!(concat!(env!("OUT_DIR"), "/catalog_data.rs"));
+
+/// Returns the compile-time embedded 884-operation Site24x7 API catalog with zero runtime parsing.
 pub fn catalog() -> &'static ApiCatalog {
-    CATALOG_CACHE.get_or_init(|| {
-        let mut decoder = GzDecoder::new(COMPRESSED_CATALOG);
-        let mut raw = String::new();
-        decoder
-            .read_to_string(&mut raw)
-            .expect("embedded api_catalog.json.gz must decompress cleanly");
-        serde_json::from_str(&raw).expect("embedded api_catalog JSON must deserialize cleanly")
-    })
+    &CATALOG
 }
 
 /// Looks up an operation by exact `id`, or by short suffix within `domain_hint`
@@ -72,7 +111,7 @@ pub fn find_operation(
     id_or_sub: &str,
     domain_hint: Option<&str>,
 ) -> Option<&'static CatalogOperation> {
-    let needle = id_or_sub.trim().to_ascii_lowercase();
+    let needle = id_or_sub.trim();
     if needle.is_empty() {
         return None;
     }
@@ -80,25 +119,31 @@ pub fn find_operation(
     if let Some(exact) = cat
         .operations
         .iter()
-        .find(|op| op.id.eq_ignore_ascii_case(&needle))
+        .find(|op| op.id.eq_ignore_ascii_case(needle))
     {
         return Some(exact);
     }
-    if let Some(dom) = domain_hint.map(|d| d.trim().to_ascii_lowercase()) {
-        let prefixed = format!("{dom}.{needle}");
-        if let Some(op) = cat
-            .operations
-            .iter()
-            .find(|op| op.id.eq_ignore_ascii_case(&prefixed))
-        {
+    if let Some(dom) = domain_hint.map(str::trim) {
+        let needle_bytes = needle.as_bytes();
+        let dom_bytes = dom.as_bytes();
+        if let Some(op) = cat.operations.iter().find(|op| {
+            let id = op.id.as_bytes();
+            id.len() == dom_bytes.len() + 1 + needle_bytes.len()
+                && id[dom_bytes.len()] == b'.'
+                && id[..dom_bytes.len()].eq_ignore_ascii_case(dom_bytes)
+                && id[dom_bytes.len() + 1..].eq_ignore_ascii_case(needle_bytes)
+        }) {
             return Some(op);
         }
-        let suffix = format!(".{needle}");
-        if let Some(op) = cat
-            .operations
-            .iter()
-            .find(|op| op.domain.eq_ignore_ascii_case(&dom) && op.id.ends_with(&suffix))
-        {
+        if let Some(op) = cat.operations.iter().find(|op| {
+            if !op.domain.eq_ignore_ascii_case(dom) {
+                return false;
+            }
+            let id = op.id.as_bytes();
+            id.len() > needle_bytes.len()
+                && id[id.len() - needle_bytes.len() - 1] == b'.'
+                && id[id.len() - needle_bytes.len()..].eq_ignore_ascii_case(needle_bytes)
+        }) {
             return Some(op);
         }
     }
@@ -107,7 +152,7 @@ pub fn find_operation(
 
 /// Returns sorted list of valid domain slugs in the embedded catalog.
 pub fn valid_domain_slugs() -> Vec<&'static str> {
-    catalog().domains.keys().map(String::as_str).collect()
+    catalog().domains.keys().collect()
 }
 
 /// Filters catalog operations by domain, HTTP method, read/write mode, and tokenized search query.
@@ -121,27 +166,21 @@ pub fn filter_operations(
     reads_only: bool,
     query: Option<&str>,
 ) -> Vec<&'static CatalogOperation> {
-    let dom_norm = domain
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_ascii_lowercase);
-    let method_norm = method
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_ascii_uppercase);
+    let dom_norm = domain.map(str::trim).filter(|s| !s.is_empty());
+    let method_norm = method.map(str::trim).filter(|s| !s.is_empty());
     let parsed_query = query.and_then(tokenize_search_query);
 
     let mut matched: Vec<(SearchScore, &'static CatalogOperation)> = catalog()
         .operations
         .iter()
         .filter_map(|op| {
-            if let Some(ref d) = dom_norm
-                && op.domain.to_ascii_lowercase() != *d
+            if let Some(d) = dom_norm
+                && !op.domain.eq_ignore_ascii_case(d)
             {
                 return None;
             }
-            if let Some(ref m) = method_norm
-                && op.method.to_ascii_uppercase() != *m
+            if let Some(m) = method_norm
+                && !op.method.eq_ignore_ascii_case(m)
             {
                 return None;
             }
@@ -152,12 +191,8 @@ pub fn filter_operations(
                 return None;
             }
             let score = if let Some((ref raw_q, ref tokens)) = parsed_query {
-                let id_lc = op.id.to_ascii_lowercase();
-                let path_lc = op.path.to_ascii_lowercase();
-                let summary_lc = op.summary.to_ascii_lowercase();
-                let domain_lc = op.domain.to_ascii_lowercase();
-                let score = score_tokenized_match(
-                    &[&id_lc, &path_lc, &domain_lc, &summary_lc],
+                let score = score_tokenized_match_ci(
+                    &[op.id, op.path, op.domain, op.summary],
                     3,
                     raw_q,
                     tokens,
@@ -212,16 +247,16 @@ pub fn render_request_path(
     path_params: &BTreeMap<String, String>,
     query_params: &BTreeMap<String, String>,
 ) -> Result<String, AppError> {
-    let mut rendered = op.path.clone();
+    let mut rendered = op.path.to_string();
     let mut missing = Vec::new();
-    for p in &op.path_params {
-        match path_params.get(&p.name).map(String::as_str).map(str::trim) {
+    for p in op.path_params {
+        match path_params.get(p.name).map(String::as_str).map(str::trim) {
             Some(val) if !val.is_empty() => {
                 let encoded: String =
                     url::form_urlencoded::byte_serialize(val.as_bytes()).collect();
                 rendered = rendered.replace(&format!("{{{}}}", p.name), &encoded);
             }
-            _ => missing.push(p.name.as_str()),
+            _ => missing.push(p.name),
         }
     }
     if !missing.is_empty() {
@@ -233,22 +268,23 @@ pub fn render_request_path(
     }
 
     // Substitute any leftover placeholders provided even if not in path_params
-    for (k, v) in path_params {
-        let placeholder = format!("{{{k}}}");
-        if rendered.contains(&placeholder) {
-            let encoded: String =
-                url::form_urlencoded::byte_serialize(v.trim().as_bytes()).collect();
-            rendered = rendered.replace(&placeholder, &encoded);
+    if !path_params.is_empty() {
+        for (k, v) in path_params {
+            let placeholder = format!("{{{k}}}");
+            if rendered.contains(&placeholder) {
+                let encoded: String =
+                    url::form_urlencoded::byte_serialize(v.trim().as_bytes()).collect();
+                rendered = rendered.replace(&placeholder, &encoded);
+            }
         }
     }
 
-    // Verify all required query params (excluding optional overrides) if none missing check?
-    // Keep lenient unless explicitly missing? Actually let's warn/check required query_params cleanly:
+    // Verify all required query params
     let missing_q: Vec<&str> = op
         .query_params
         .iter()
-        .filter(|q| q.required && !query_params.contains_key(&q.name))
-        .map(|q| q.name.as_str())
+        .filter(|q| q.required && !query_params.contains_key(q.name))
+        .map(|q| q.name)
         .collect();
     if !missing_q.is_empty() {
         return Err(AppError::InvalidArgument(format!(
@@ -277,8 +313,8 @@ pub fn render_request_path(
 pub fn validate_catalog_integrity() -> Result<usize, AppError> {
     let cat = catalog();
     let mut seen = HashSet::new();
-    for op in &cat.operations {
-        if !seen.insert(op.id.as_str()) {
+    for op in cat.operations {
+        if !seen.insert(op.id) {
             return Err(AppError::Config(format!(
                 "Duplicate catalog operation id: {}",
                 op.id
@@ -332,7 +368,7 @@ mod tests {
                     .find(|o| o.path_params.len() == 1)
             })
             .expect("path param op");
-        let pname = op.path_params[0].name.clone();
+        let pname = op.path_params[0].name.to_string();
         let err = render_request_path(op, &BTreeMap::new(), &BTreeMap::new())
             .expect_err("missing path param must fail");
         assert!(err.to_string().contains(&pname));
@@ -341,7 +377,7 @@ mod tests {
         pp.insert(pname, "12345".to_string());
         let mut qp = BTreeMap::new();
         for req_q in op.query_params.iter().filter(|q| q.required) {
-            qp.insert(req_q.name.clone(), "val".to_string());
+            qp.insert(req_q.name.to_string(), "val".to_string());
         }
         let rendered = render_request_path(op, &pp, &qp).expect("render with params");
         assert!(rendered.contains("12345"));
@@ -370,5 +406,20 @@ mod tests {
         assert!(m2.iter().any(|op| op.id == "org.on_call_schedules.list"));
 
         assert_eq!(valid_domain_slugs().len(), 20);
+    }
+
+    #[test]
+    fn catalog_domains_binary_search_and_json_key_order_match() {
+        let domains = &catalog().domains;
+        let keys: Vec<&str> = domains.keys().collect();
+        let mut sorted = keys.clone();
+        sorted.sort_unstable();
+        assert_eq!(keys, sorted);
+        for (k, v) in domains {
+            assert_eq!(domains.get(k), Some(v));
+            assert!(domains.contains_key(k));
+        }
+        assert!(!domains.contains_key("not-a-domain"));
+        assert!(domains.contains_key_ignore_ascii_case("NETWORK"));
     }
 }

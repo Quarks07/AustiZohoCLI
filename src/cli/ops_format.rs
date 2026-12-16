@@ -64,14 +64,18 @@ pub struct OpsSummaryRow {
 impl From<&CatalogOperation> for OpsSummaryRow {
     fn from(op: &CatalogOperation) -> Self {
         Self {
-            id: op.id.clone(),
-            domain: op.domain.clone(),
-            method: op.method.clone(),
-            path: op.path.clone(),
+            id: op.id.to_string(),
+            domain: op.domain.to_string(),
+            method: op.method.to_string(),
+            path: op.path.to_string(),
             is_write: op.is_write,
-            account_requirement: op.account_requirement.clone(),
-            required_scopes: op.required_scopes.clone(),
-            summary: op.summary.clone(),
+            account_requirement: op.account_requirement.to_string(),
+            required_scopes: op
+                .required_scopes
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
+            summary: op.summary.to_string(),
         }
     }
 }
@@ -170,27 +174,27 @@ pub fn print_ops_describe(op: &CatalogOperation, format: OutputFormat) -> Result
             let path_params = op
                 .path_params
                 .iter()
-                .map(|p| p.name.as_str())
+                .map(|p| p.name)
                 .collect::<Vec<_>>()
                 .join(";");
             let query_params = op
                 .query_params
                 .iter()
-                .map(|p| p.name.as_str())
+                .map(|p| p.name)
                 .collect::<Vec<_>>()
                 .join(";");
             wtr.write_record([
-                op.id.as_str(),
-                op.domain.as_str(),
-                op.method.as_str(),
-                op.path.as_str(),
+                op.id,
+                op.domain,
+                op.method,
+                op.path,
                 &op.is_write.to_string(),
                 &op.has_body.to_string(),
-                op.account_requirement.as_str(),
+                op.account_requirement,
                 &op.required_scopes.join(";"),
                 &path_params,
                 &query_params,
-                op.summary.as_str(),
+                op.summary,
             ])
             .map_err(|e| AppError::Other(e.into()))?;
             let bytes = wtr.into_inner().map_err(|e| AppError::Other(e.into()))?;
@@ -201,13 +205,13 @@ pub fn print_ops_describe(op: &CatalogOperation, format: OutputFormat) -> Result
             t.load_style(UTF8_FULL_CONDENSED)
                 .set_content_arrangement(ContentArrangement::Dynamic)
                 .set_header(vec!["FIELD", "VALUE"]);
-            t.add_row(vec!["Operation ID", &op.id]);
-            t.add_row(vec!["Domain", &op.domain]);
-            t.add_row(vec!["HTTP Method", &op.method]);
-            t.add_row(vec!["Path Template", &op.path]);
+            t.add_row(vec!["Operation ID", op.id]);
+            t.add_row(vec!["Domain", op.domain]);
+            t.add_row(vec!["HTTP Method", op.method]);
+            t.add_row(vec!["Path Template", op.path]);
             t.add_row(vec!["Mutating (Write)", &op.is_write.to_string()]);
             t.add_row(vec!["Has JSON Body", &op.has_body.to_string()]);
-            t.add_row(vec!["Account Requirement", &op.account_requirement]);
+            t.add_row(vec!["Account Requirement", op.account_requirement]);
             t.add_row(vec![
                 "Required Scopes",
                 &if op.required_scopes.is_empty() {
@@ -216,7 +220,7 @@ pub fn print_ops_describe(op: &CatalogOperation, format: OutputFormat) -> Result
                     op.required_scopes.join(", ")
                 },
             ]);
-            t.add_row(vec!["Summary", &op.summary]);
+            t.add_row(vec!["Summary", op.summary]);
             let path_params_str = if op.path_params.is_empty() {
                 "-".to_string()
             } else {

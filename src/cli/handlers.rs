@@ -1159,13 +1159,10 @@ pub async fn handle_ops(
                 let ops = filter_operations(Some(domain), None, false, false, None);
                 let write_ops = ops.iter().filter(|op| op.is_write).count();
                 let read_ops = ops.len().saturating_sub(write_ops);
-                let scopes: BTreeSet<&str> = ops
-                    .iter()
-                    .map(|op| op.account_requirement.as_str())
-                    .collect();
+                let scopes: BTreeSet<&str> = ops.iter().map(|op| op.account_requirement).collect();
                 let account_scope = scopes.into_iter().collect::<Vec<_>>().join(", ");
                 rows.push(OpsDomainRow {
-                    domain: domain.clone(),
+                    domain: domain.to_string(),
                     total_ops: *total,
                     read_ops,
                     write_ops,
