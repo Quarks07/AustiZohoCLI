@@ -1,6 +1,5 @@
 use clap::Parser;
 use mimalloc::MiMalloc;
-use tracing_subscriber::EnvFilter;
 
 use s247::api::AccountAlert;
 use s247::cli;
@@ -59,13 +58,27 @@ fn main() {
 
 /// Initializes structured tracing strictly to `stderr` so `stdout` stays clean for `json`/`csv` output.
 fn init_tracing(verbose: bool) {
-    let default_level = if verbose { "debug" } else { "warn" };
-    let filter =
-        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default_level));
+    if std::env::var_os("RUST_LOG").is_some() {
+        let default_level = if verbose { "debug" } else { "warn" };
+        let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(default_level));
 
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_writer(std::io::stderr)
-        .with_target(false)
-        .try_init();
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_writer(std::io::stderr)
+            .with_target(false)
+            .try_init();
+    } else {
+        let max_level = if verbose {
+            tracing::level_filters::LevelFilter::DEBUG
+        } else {
+            tracing::level_filters::LevelFilter::WARN
+        };
+
+        let _ = tracing_subscriber::fmt()
+            .with_max_level(max_level)
+            .with_writer(std::io::stderr)
+            .with_target(false)
+            .try_init();
+    }
 }
