@@ -385,7 +385,7 @@ fn try_sync_monitors_from_disk(
             ) else {
                 return Ok(None);
             };
-            let rows = build_monitor_groups_sync(&state.current, Some(raw_groups));
+            let rows = build_monitor_groups_sync(&state.current, Some(&raw_groups));
             print_rows(&rows, cli.format, cols.as_deref())?;
             Ok(Some(()))
         }

@@ -63,6 +63,14 @@ struct MonitorsMemo {
     records: Arc<Vec<MonitorRecord>>,
 }
 
+type FlatStatus = (Vec<RawCurrentStatusMonitor>, HashMap<String, String>);
+
+/// Flattened view of one cached `/current_status` payload (full or slim).
+struct FlattenMemo {
+    status: Weak<RawCurrentStatusData>,
+    flat: Arc<FlatStatus>,
+}
+
 fn same_arc<T>(weak: &Weak<T>, arc: &Arc<T>) -> bool {
     std::ptr::eq(weak.as_ptr(), Arc::as_ptr(arc))
 }
@@ -104,6 +112,7 @@ pub struct Site24x7Service {
     locations_inflight: Arc<Mutex<()>>,
     last_fetch_meta: Arc<RwLock<Option<CacheMetadata>>>,
     monitors_memo: Arc<std::sync::Mutex<Option<MonitorsMemo>>>,
+    flatten_memo: Arc<std::sync::Mutex<Vec<FlattenMemo>>>,
     rca_endpoints: RcaEndpoints,
 }
 
@@ -122,6 +131,7 @@ impl Site24x7Service {
             locations_inflight: Arc::new(Mutex::new(())),
             last_fetch_meta: Arc::new(RwLock::new(None)),
             monitors_memo: Arc::new(std::sync::Mutex::new(None)),
+            flatten_memo: Arc::new(std::sync::Mutex::new(Vec::new())),
             rca_endpoints: RcaEndpoints::new(rca_config),
         }
     }
@@ -136,6 +146,7 @@ impl Site24x7Service {
             locations_inflight: Arc::new(Mutex::new(())),
             last_fetch_meta: Arc::new(RwLock::new(None)),
             monitors_memo: Arc::new(std::sync::Mutex::new(None)),
+            flatten_memo: Arc::new(std::sync::Mutex::new(Vec::new())),
             rca_endpoints: RcaEndpoints::new(RcaEndpointConfig::default()),
         }
     }
@@ -223,7 +234,12 @@ impl Site24x7Service {
         }
         let total = refs.len();
         let window = refs.into_iter().skip(skip).take(take).cloned().collect();
-        Ok((window, total, fetch.cache_hit, fetch.fetched_at.to_rfc3339()))
+        Ok((
+            window,
+            total,
+            fetch.cache_hit,
+            fetch.fetched_at.to_rfc3339(),
+        ))
     }
 
     /// Lists current monitor statuses enriched with cached `/monitors` target metadata and group names.
@@ -280,8 +296,11 @@ impl Site24x7Service {
                 Err(AppError::ResourceNotFound(_)) => {
                     // Fallback for offline `--mock` / test routers that only serve `/current_status`.
                     if let Ok(monitors) = self.load_monitors_core(false, false).await
-                        && let Some(summary) =
-                            monitors.data.iter().find(|m| m.monitor_id == trimmed).cloned()
+                        && let Some(summary) = monitors
+                            .data
+                            .iter()
+                            .find(|m| m.monitor_id == trimmed)
+                            .cloned()
                     {
                         return Ok(build_monitor_detail_with_notes(summary, raw_cfg, notes));
                     }
@@ -326,9 +345,13 @@ impl Site24x7Service {
             self.fetch_monitor_groups(force_refresh),
         );
         let status_fetch = status_res?;
-        let current = status_fetch.data;
-        let groups_opt = groups_res.ok().map(|g| Arc::unwrap_or_clone(g.data));
-        Ok(build_monitor_groups_sync(&current, groups_opt))
+        let flat = self.flattened(&status_fetch.data);
+        let groups = groups_res.ok().map(|g| g.data);
+        Ok(build_monitor_groups_from_flat(
+            &flat.0,
+            &flat.1,
+            groups.as_deref().map(Vec::as_slice),
+        ))
     }
 
     /// Lightweight live API check (`GET /current_status`) returning monitor counts.
@@ -446,7 +469,8 @@ impl Site24x7Service {
 
         let fetch = status_res?;
         let current = fetch.data;
-        let (flattened_monitors, _) = flatten_current_status(&current);
+        let flat = self.flattened(&current);
+        let flattened_monitors = &flat.0;
         let mon_by_id: HashMap<&str, &RawCurrentStatusMonitor> = flattened_monitors
             .iter()
             .map(|m| (m.monitor_id.as_str(), m))
@@ -524,11 +548,23 @@ impl Site24x7Service {
         }
 
         // Synthesize active alarm events for issue monitors not already covered in `current.alarms`.
-        for m in &flattened_monitors {
+        // `severity_index` answers "does `events` hold this monitor with this severity
+        // (ASCII case-insensitive)?" without rescanning `events` per monitor.
+        let mut severity_index: Option<HashMap<String, Vec<String>>> = None;
+        for m in flattened_monitors {
             let status = MonitorStatus::from_code(m.status);
             if status.is_issue() {
-                let already_has_active = events.iter().any(|e| {
-                    e.monitor_id == m.monitor_id && e.severity.eq_ignore_ascii_case(status.label())
+                let index = severity_index.get_or_insert_with(|| {
+                    let mut idx: HashMap<String, Vec<String>> = HashMap::new();
+                    for e in &events {
+                        idx.entry(e.monitor_id.clone())
+                            .or_default()
+                            .push(e.severity.to_ascii_lowercase());
+                    }
+                    idx
+                });
+                let already_has_active = index.get(m.monitor_id.as_str()).is_some_and(|sevs| {
+                    sevs.iter().any(|s| s.eq_ignore_ascii_case(status.label()))
                 });
                 if !already_has_active {
                     let ts = m
@@ -554,6 +590,10 @@ impl Site24x7Service {
                     };
                     let dedup_key = format!("{}|{}|{}", ev.monitor_id, ev.timestamp, ev.severity);
                     if seen_keys.insert(dedup_key) {
+                        index
+                            .entry(ev.monitor_id.clone())
+                            .or_default()
+                            .push(ev.severity.to_ascii_lowercase());
                         events.push(ev);
                     }
                 }
@@ -665,11 +705,12 @@ impl Site24x7Service {
 
         let fetch = self.fetch_current_status_slim(false).await?;
         let current = fetch.data;
-        let (flattened_monitors, _) = flatten_current_status(&current);
+        let flat = self.flattened(&current);
+        let flattened_monitors = &flat.0;
         let mut alarms: Vec<EventRecord> = Vec::new();
         let mut covered_monitors: HashSet<String> = HashSet::new();
 
-        for m in &flattened_monitors {
+        for m in flattened_monitors {
             let status = MonitorStatus::from_code(m.status);
             if matches!(
                 status,
@@ -2015,6 +2056,31 @@ impl Site24x7Service {
         if let Ok(mut memo) = self.monitors_memo.lock() {
             *memo = None;
         }
+        if let Ok(mut memo) = self.flatten_memo.lock() {
+            memo.clear();
+        }
+    }
+
+    /// `flatten_current_status` for a cached payload, computed once per payload.
+    /// Keeps at most the full and the slim payload's results, and drops results whose
+    /// payload the TTL cache has already released.
+    fn flattened(&self, status: &Arc<RawCurrentStatusData>) -> Arc<FlatStatus> {
+        if let Ok(mut memo) = self.flatten_memo.lock() {
+            memo.retain(|m| m.status.strong_count() > 0);
+            if let Some(hit) = memo.iter().find(|m| same_arc(&m.status, status)) {
+                return Arc::clone(&hit.flat);
+            }
+            let flat = Arc::new(flatten_current_status(status));
+            if memo.len() >= 2 {
+                memo.remove(0);
+            }
+            memo.push(FlattenMemo {
+                status: Arc::downgrade(status),
+                flat: Arc::clone(&flat),
+            });
+            return flat;
+        }
+        Arc::new(flatten_current_status(status))
     }
 
     /// Returns the memoized monitor list when it was built from exactly these cached inputs.
@@ -2182,7 +2248,10 @@ impl Site24x7Service {
     }
 
     /// `fetch_monitor_groups` with the same debug log `load_groups_map` emits on failure.
-    async fn fetch_monitor_groups_logged(&self, refresh: bool) -> Option<Arc<Vec<RawMonitorGroup>>> {
+    async fn fetch_monitor_groups_logged(
+        &self,
+        refresh: bool,
+    ) -> Option<Arc<Vec<RawMonitorGroup>>> {
         match self.fetch_monitor_groups(refresh).await {
             Ok(groups) => Some(groups.data),
             Err(err) => {
@@ -2315,7 +2384,8 @@ impl Site24x7Service {
         }
 
         if let Ok(fetch) = self.fetch_current_status(false).await {
-            let (_, inline_groups) = flatten_current_status(&fetch.data);
+            let flat = self.flattened(&fetch.data);
+            let inline_groups = &flat.1;
             if let Some((gid, gname)) = inline_groups.iter().find(|(id, name)| {
                 id.eq_ignore_ascii_case(&needle) || name.eq_ignore_ascii_case(&needle)
             }) {
@@ -2473,20 +2543,32 @@ pub(crate) fn build_enriched_monitor_records_sync(
 
 pub(crate) fn build_monitor_groups_sync(
     current: &RawCurrentStatusData,
-    groups_opt: Option<Vec<RawMonitorGroup>>,
+    groups_opt: Option<&[RawMonitorGroup]>,
 ) -> Vec<MonitorGroupRecord> {
     let (flattened, inline_groups) = flatten_current_status(current);
-    let groups: Vec<RawMonitorGroup> = match groups_opt {
+    build_monitor_groups_from_flat(&flattened, &inline_groups, groups_opt)
+}
+
+fn build_monitor_groups_from_flat(
+    flattened: &[RawCurrentStatusMonitor],
+    inline_groups: &HashMap<String, String>,
+    groups_opt: Option<&[RawMonitorGroup]>,
+) -> Vec<MonitorGroupRecord> {
+    let inline_list: Vec<RawMonitorGroup>;
+    let groups: &[RawMonitorGroup] = match groups_opt {
         Some(g) => g,
-        None => inline_groups
-            .iter()
-            .map(|(gid, name)| RawMonitorGroup {
-                group_id: gid.clone(),
-                display_name: name.clone(),
-                description: None,
-                monitors: Vec::new(),
-            })
-            .collect(),
+        None => {
+            inline_list = inline_groups
+                .iter()
+                .map(|(gid, name)| RawMonitorGroup {
+                    group_id: gid.clone(),
+                    display_name: name.clone(),
+                    description: None,
+                    monitors: Vec::new(),
+                })
+                .collect();
+            &inline_list
+        }
     };
 
     let monitor_map: HashMap<&str, &RawCurrentStatusMonitor> = flattened
@@ -2497,7 +2579,7 @@ pub(crate) fn build_monitor_groups_sync(
     // One pass over the fleet: group id -> ids of monitors that reference it (via `group_ids`
     // or `monitor_groups`). Replaces a full fleet scan per group.
     let mut members_by_group: HashMap<&str, Vec<&str>> = HashMap::new();
-    for m in &flattened {
+    for m in flattened {
         for gid in m.group_ids.iter().chain(m.monitor_groups.iter()) {
             members_by_group
                 .entry(gid.as_str())
@@ -2534,9 +2616,9 @@ pub(crate) fn build_monitor_groups_sync(
 
         let total_monitors = member_ids.len();
         records.push(MonitorGroupRecord {
-            group_id: group.group_id,
-            display_name: group.display_name,
-            description: group.description,
+            group_id: group.group_id.clone(),
+            display_name: group.display_name.clone(),
+            description: group.description.clone(),
             total_monitors,
             up,
             down,
@@ -3277,19 +3359,22 @@ fn latest_event_timestamp(events: &[EventRecord]) -> Option<DateTime<Utc>> {
 
 /// Flattens and deduplicates monitors from both top-level `data.monitors` and nested
 /// `data.monitor_groups[].monitors`, preserving group associations and inline group names.
+///
+/// Flattened entries leave `extra` empty: no consumer reads unknown fields from them.
 fn flatten_current_status(
     current: &RawCurrentStatusData,
 ) -> (Vec<RawCurrentStatusMonitor>, HashMap<String, String>) {
     let mut inline_groups: HashMap<String, String> = HashMap::new();
-    let mut by_id: HashMap<String, usize> = HashMap::new();
-    let mut out: Vec<RawCurrentStatusMonitor> = Vec::new();
+    let cap = current.monitors.len();
+    let mut by_id: HashMap<&str, usize> = HashMap::with_capacity(cap);
+    let mut out: Vec<RawCurrentStatusMonitor> = Vec::with_capacity(cap);
 
     for m in &current.monitors {
-        push_or_merge_monitor(&mut out, &mut by_id, m.clone(), None);
+        push_or_merge_monitor(&mut out, &mut by_id, m, None);
     }
 
     for grp in &current.monitor_groups {
-        let gid = grp.group_id.trim().to_string();
+        let gid = grp.group_id.trim();
         let gname = grp
             .display_name
             .as_deref()
@@ -3297,90 +3382,116 @@ fn flatten_current_status(
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| grp.group_name.trim());
         if !gid.is_empty() && !gname.is_empty() {
-            inline_groups.insert(gid.clone(), gname.to_string());
+            inline_groups.insert(gid.to_string(), gname.to_string());
         }
-        let group_ref = if gid.is_empty() {
-            None
-        } else {
-            Some(gid.as_str())
-        };
+        let group_ref = if gid.is_empty() { None } else { Some(gid) };
         for m in &grp.monitors {
-            push_or_merge_monitor(&mut out, &mut by_id, m.clone(), group_ref);
+            push_or_merge_monitor(&mut out, &mut by_id, m, group_ref);
         }
     }
 
     (out, inline_groups)
 }
 
-fn push_or_merge_monitor(
+/// Copies every field `flatten_current_status` consumers read; `extra` stays empty.
+fn copy_status_monitor(m: &RawCurrentStatusMonitor) -> RawCurrentStatusMonitor {
+    RawCurrentStatusMonitor {
+        monitor_id: m.monitor_id.clone(),
+        name: m.name.clone(),
+        monitor_type: m.monitor_type.clone(),
+        status: m.status,
+        attribute_value: m.attribute_value,
+        response_time: m.response_time,
+        last_polled_time: m.last_polled_time.clone(),
+        last_polled: m.last_polled.clone(),
+        duration: m.duration.clone(),
+        down_duration: m.down_duration.clone(),
+        group_ids: m.group_ids.clone(),
+        monitor_groups: m.monitor_groups.clone(),
+        outage_reason: m.outage_reason.clone(),
+        down_reason: m.down_reason.clone(),
+        location: m.location.clone(),
+        unit: m.unit.clone(),
+        extra: serde_json::Map::new(),
+    }
+}
+
+fn push_or_merge_monitor<'a>(
     out: &mut Vec<RawCurrentStatusMonitor>,
-    by_id: &mut HashMap<String, usize>,
-    mut candidate: RawCurrentStatusMonitor,
+    by_id: &mut HashMap<&'a str, usize>,
+    m: &'a RawCurrentStatusMonitor,
     group_id: Option<&str>,
 ) {
-    if let Some(gid) = group_id
-        && !candidate.group_ids.iter().any(|g| g == gid)
-        && !candidate.monitor_groups.iter().any(|g| g == gid)
-    {
-        candidate.group_ids.push(gid.to_string());
-    }
+    // The group this entry was nested under, unless the entry already lists it.
+    let extra_gid = group_id.filter(|gid| {
+        !m.group_ids.iter().any(|g| g == gid) && !m.monitor_groups.iter().any(|g| g == gid)
+    });
 
-    if candidate.monitor_id.trim().is_empty() {
+    let existing_idx = if m.monitor_id.trim().is_empty() {
+        None
+    } else {
+        by_id.get(m.monitor_id.as_str()).copied()
+    };
+
+    let Some(idx) = existing_idx else {
+        let mut candidate = copy_status_monitor(m);
+        if let Some(gid) = extra_gid {
+            candidate.group_ids.push(gid.to_string());
+        }
+        if !m.monitor_id.trim().is_empty() {
+            by_id.insert(m.monitor_id.as_str(), out.len());
+        }
         out.push(candidate);
         return;
-    }
+    };
 
-    if let Some(&idx) = by_id.get(&candidate.monitor_id) {
-        let existing = &mut out[idx];
-        for gid in candidate
-            .group_ids
-            .into_iter()
-            .chain(candidate.monitor_groups)
+    let existing = &mut out[idx];
+    for gid in m
+        .group_ids
+        .iter()
+        .map(String::as_str)
+        .chain(extra_gid)
+        .chain(m.monitor_groups.iter().map(String::as_str))
+    {
+        if !gid.is_empty()
+            && !existing.group_ids.iter().any(|g| g == gid)
+            && !existing.monitor_groups.iter().any(|g| g == gid)
         {
-            if !gid.is_empty()
-                && !existing.group_ids.iter().any(|g| g == &gid)
-                && !existing.monitor_groups.iter().any(|g| g == &gid)
-            {
-                existing.group_ids.push(gid);
-            }
+            existing.group_ids.push(gid.to_string());
         }
-        if existing.name.is_empty() && !candidate.name.is_empty() {
-            existing.name = candidate.name;
-        }
-        if existing.monitor_type.is_empty() && !candidate.monitor_type.is_empty() {
-            existing.monitor_type = candidate.monitor_type;
-        }
-        if existing.attribute_value.is_none() {
-            existing.attribute_value = candidate.attribute_value;
-        }
-        if existing.response_time.is_none() {
-            existing.response_time = candidate.response_time;
-        }
-        if existing.last_polled_time.is_none() {
-            existing.last_polled_time = candidate.last_polled_time;
-        }
-        if existing.last_polled.is_none() {
-            existing.last_polled = candidate.last_polled;
-        }
-        if existing.duration.is_none() {
-            existing.duration = candidate.duration;
-        }
-        if existing.down_duration.is_none() {
-            existing.down_duration = candidate.down_duration;
-        }
-        if existing.outage_reason.is_none() {
-            existing.outage_reason = candidate.outage_reason;
-        }
-        if existing.down_reason.is_none() {
-            existing.down_reason = candidate.down_reason;
-        }
-        if existing.location.is_none() {
-            existing.location = candidate.location;
-        }
-    } else {
-        let idx = out.len();
-        by_id.insert(candidate.monitor_id.clone(), idx);
-        out.push(candidate);
+    }
+    if existing.name.is_empty() && !m.name.is_empty() {
+        existing.name = m.name.clone();
+    }
+    if existing.monitor_type.is_empty() && !m.monitor_type.is_empty() {
+        existing.monitor_type = m.monitor_type.clone();
+    }
+    if existing.attribute_value.is_none() {
+        existing.attribute_value = m.attribute_value;
+    }
+    if existing.response_time.is_none() {
+        existing.response_time = m.response_time;
+    }
+    if existing.last_polled_time.is_none() {
+        existing.last_polled_time = m.last_polled_time.clone();
+    }
+    if existing.last_polled.is_none() {
+        existing.last_polled = m.last_polled.clone();
+    }
+    if existing.duration.is_none() {
+        existing.duration = m.duration.clone();
+    }
+    if existing.down_duration.is_none() {
+        existing.down_duration = m.down_duration.clone();
+    }
+    if existing.outage_reason.is_none() {
+        existing.outage_reason = m.outage_reason.clone();
+    }
+    if existing.down_reason.is_none() {
+        existing.down_reason = m.down_reason.clone();
+    }
+    if existing.location.is_none() {
+        existing.location = m.location.clone();
     }
 }
 

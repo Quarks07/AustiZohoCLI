@@ -270,9 +270,13 @@ fn contains_ascii_ci(haystack: &str, needle_lc: &str) -> bool {
 #[inline]
 fn slice_matches_exact_ci(slice: &[&str], tok_lc: &str) -> bool {
     if tok_lc.len() <= 2 {
+        // Byte split: non-ASCII bytes are never ASCII alphanumeric, so the non-empty words
+        // match a `char` split exactly.
+        let tb = tok_lc.as_bytes();
         slice.iter().any(|h| {
-            h.split(|c: char| !c.is_ascii_alphanumeric())
-                .any(|w| !w.is_empty() && w.eq_ignore_ascii_case(tok_lc))
+            h.as_bytes()
+                .split(|b| !b.is_ascii_alphanumeric())
+                .any(|w| !w.is_empty() && w.eq_ignore_ascii_case(tb))
         })
     } else {
         slice.iter().any(|h| contains_ascii_ci(h, tok_lc))
@@ -864,9 +868,36 @@ mod tests {
 
         fn text(&mut self, max_len: u64) -> String {
             const PIECES: &[&str] = &[
-                "a", "B", "c", "D", "s", "S", "e", "monitor", "Monitors", "STATUS", "api", "Api",
-                "x9", "42", " ", "-", ".", "_", "/", ",", "\u{e9}", "\u{dc}", "\u{df}",
-                "\u{130}", "\u{212a}", "caf\u{e9}", "payments", "PAYMENT", "ok", "OK",
+                "a",
+                "B",
+                "c",
+                "D",
+                "s",
+                "S",
+                "e",
+                "monitor",
+                "Monitors",
+                "STATUS",
+                "api",
+                "Api",
+                "x9",
+                "42",
+                " ",
+                "-",
+                ".",
+                "_",
+                "/",
+                ",",
+                "\u{e9}",
+                "\u{dc}",
+                "\u{df}",
+                "\u{130}",
+                "\u{212a}",
+                "caf\u{e9}",
+                "payments",
+                "PAYMENT",
+                "ok",
+                "OK",
             ];
             let len = self.next() % (max_len + 1);
             (0..len)
