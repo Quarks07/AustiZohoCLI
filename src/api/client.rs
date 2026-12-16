@@ -1036,9 +1036,40 @@ struct RawApiEnvelope<'a> {
     data: Option<&'a RawValue>,
 }
 
-/// Parses and unwraps the Site24x7 JSON envelope `{"code": 0, "message": "...", "data": ...}`
-/// in a single zero-DOM pass via `serde_json::value::RawValue`.
+/// Same field types as [`RawApiEnvelope`], with `data` decoded straight into `T`.
+#[derive(Deserialize)]
+struct TypedApiEnvelope<T> {
+    #[serde(default)]
+    code: i64,
+    /// Never read: parsed only so a non-string `message` fails here exactly as it does in
+    /// [`RawApiEnvelope`].
+    #[serde(default)]
+    #[allow(dead_code)]
+    message: String,
+    /// Missing `data` decodes as `None` (serde's rule for `Option` fields).
+    data: Option<T>,
+}
+
+/// Parses and unwraps the Site24x7 JSON envelope `{"code": 0, "message": "...", "data": ...}`.
 pub fn parse_envelope<T: DeserializeOwned>(raw_json: &str) -> Result<T, AppError> {
+    // Fast path: one pass over the payload instead of two. It answers only when the two-pass
+    // path below would return the same value: `code` is 0 and `data` is present, non-null and
+    // parses as `T` from the very same bytes. Anything else (API errors, `null`/missing data,
+    // every parse error) falls through, so error text and positions stay exactly as before.
+    if let Ok(TypedApiEnvelope {
+        code: 0,
+        data: Some(data),
+        ..
+    }) = serde_json::from_str::<TypedApiEnvelope<T>>(raw_json)
+    {
+        return Ok(data);
+    }
+    parse_envelope_two_pass(raw_json)
+}
+
+/// Reference path: validate the envelope with `data` kept raw, then parse `data` on its own.
+/// Defines every result `parse_envelope` must reproduce.
+fn parse_envelope_two_pass<T: DeserializeOwned>(raw_json: &str) -> Result<T, AppError> {
     let envelope: RawApiEnvelope<'_> = serde_json::from_str(raw_json)?;
     if envelope.code != 0 {
         let msg_lower = envelope.message.to_ascii_lowercase();
@@ -1172,4 +1203,137 @@ fn is_scope_unauthorized(body: &str) -> bool {
                 .and_then(|c| c.as_i64())
         })
         == Some(1121)
+}
+
+#[cfg(test)]
+mod envelope_tests {
+    use super::{AppError, parse_envelope, parse_envelope_two_pass};
+    use crate::api::models::{RawCurrentStatusData, RawMonitorConfig};
+    use serde::de::DeserializeOwned;
+    use std::fmt::Debug;
+
+    fn show<T: Debug>(r: Result<T, AppError>) -> String {
+        match r {
+            Ok(v) => format!("ok {v:?}"),
+            Err(e) => format!("err {e} | {e:?}"),
+        }
+    }
+
+    fn same<T: DeserializeOwned + Debug>(raw: &str) {
+        assert_eq!(
+            show(parse_envelope::<T>(raw)),
+            show(parse_envelope_two_pass::<T>(raw)),
+            "input: {raw}"
+        );
+    }
+
+    fn all_types(raw: &str) {
+        same::<serde_json::Value>(raw);
+        same::<Vec<i64>>(raw);
+        same::<Option<Vec<i64>>>(raw);
+        same::<Vec<RawMonitorConfig>>(raw);
+        same::<RawCurrentStatusData>(raw);
+        same::<String>(raw);
+    }
+
+    #[test]
+    fn fast_envelope_matches_two_pass_on_edge_cases() {
+        let deep = format!("{}1{}", "[".repeat(127), "]".repeat(127));
+        let deeper = format!("{}1{}", "[".repeat(128), "]".repeat(128));
+        let cases: Vec<String> = vec![
+            r#"{"code":0,"message":"success","data":[1,2]}"#.into(),
+            r#"{"data":[1],"code":0}"#.into(),
+            r#"{"code":0,"message":"success"}"#.into(),
+            r#"{"code":0,"data":null}"#.into(),
+            r#"{"code":7,"message":"nope","data":[1]}"#.into(),
+            r#"{"code":7,"message":"Rate limit hit","data":{"x":1}}"#.into(),
+            r#"{"code":9,"message":"quota","data":"bad"}"#.into(),
+            r#"{"code":"0","data":[1]}"#.into(),
+            r#"{"code":0,"message":null,"data":[1]}"#.into(),
+            r#"{"code":0,"message":5,"data":[1]}"#.into(),
+            r#"{"code":0,"data":[1],"data":[2]}"#.into(),
+            r#"{"code":0,"code":0,"data":[1]}"#.into(),
+            r#"{"code":0,"data":[1]} x"#.into(),
+            "  {\"code\":0,\"data\":[1]}\n ".into(),
+            r#"[0,"m",[1]]"#.into(),
+            r#"[0]"#.into(),
+            r#"[0,"m",[1],5]"#.into(),
+            r#"{"code":0,"data":{"a":1}}"#.into(),
+            r#"{"code":0,"data":"text"}"#.into(),
+            r#"{"code":0,"data":[3]}"#.into(),
+            r#"{"code":0,"extra":{"deep":[1,{"x":null}]},"data":[4]}"#.into(),
+            r#"{"code":0,"data":{"monitors":[{"monitor_id":"1","name":"a","status":1}]}}"#.into(),
+            r#"{"code":0,"data":[{"monitor_id":"1","display_name":"a","type":"URL"}]}"#.into(),
+            r#"{"code":0,"data":[{"monitor_id":1}]}"#.into(),
+            r#"{"code":0,"data":[1,2"#.into(),
+            r#"{"code":1.0,"data":[1]}"#.into(),
+            r#"{"code":-0,"data":[1]}"#.into(),
+            r#"{"code":0,"data":[1]}{"#.into(),
+            String::new(),
+            "null".into(),
+            "[]".into(),
+            "{}".into(),
+            format!(r#"{{"code":0,"data":{deep}}}"#),
+            format!(r#"{{"code":0,"data":{deeper}}}"#),
+            format!(r#"{{"code":3,"data":{deeper}}}"#),
+        ];
+        for raw in &cases {
+            all_types(raw);
+        }
+    }
+
+    #[test]
+    fn fast_envelope_matches_two_pass_on_random_envelopes() {
+        let mut seed: u64 = 0x5eed_1234_abcd_0001;
+        let mut next = |n: usize| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((seed >> 33) as usize) % n
+        };
+        let codes = ["0", "1", "\"0\"", "-3", "0.5", "null", "1121"];
+        let messages = ["\"success\"", "\"rate limit\"", "null", "7", "\"Quota\""];
+        let datas = [
+            "[1,2,3]",
+            "null",
+            "{\"a\":[1]}",
+            "\"s\"",
+            "[]",
+            "{}",
+            "[1,\"x\"]",
+            "{\"monitors\":[]}",
+            "[{\"monitor_id\":\"9\"}]",
+            "[{\"monitor_id\":9}]",
+            "true",
+        ];
+        for _ in 0..4000 {
+            let mut fields: Vec<String> = Vec::new();
+            if next(5) > 0 {
+                fields.push(format!("\"code\":{}", codes[next(codes.len())]));
+            }
+            if next(3) > 0 {
+                fields.push(format!("\"message\":{}", messages[next(messages.len())]));
+            }
+            for _ in 0..next(3) {
+                fields.push(format!("\"data\":{}", datas[next(datas.len())]));
+            }
+            if next(4) == 0 {
+                fields.push("\"other\":[{\"k\":1}]".into());
+            }
+            for i in (1..fields.len()).rev() {
+                let j = next(i + 1);
+                fields.swap(i, j);
+            }
+            let raw = if next(10) == 0 {
+                let vals: Vec<String> = fields
+                    .iter()
+                    .map(|f| f.split_once(':').map(|(_, v)| v.to_string()).unwrap())
+                    .collect();
+                format!("[{}]", vals.join(","))
+            } else {
+                format!("{{{}}}", fields.join(","))
+            };
+            all_types(&raw);
+        }
+    }
 }

@@ -413,49 +413,279 @@ pub struct RawCurrentStatusGroup {
 }
 
 /// Raw monitor configuration returned by `GET /api/monitors` or `GET /api/monitors/{id}`.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+///
+/// `Deserialize` is hand-written below (see [`RawMonitorConfigVisitor`]); the wire contract it
+/// implements is the derive kept as `RawMonitorConfigDerived` in this file's tests.
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct RawMonitorConfig {
-    #[serde(default, deserialize_with = "deserialize_string_lenient")]
     pub monitor_id: String,
-    #[serde(default, deserialize_with = "deserialize_opt_string_lenient")]
     pub display_name: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_opt_string_lenient")]
     pub name: Option<String>,
-    #[serde(
-        default,
-        rename = "type",
-        alias = "monitor_type",
-        deserialize_with = "deserialize_opt_string_lenient"
-    )]
+    #[serde(rename = "type")]
     pub monitor_type: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_opt_string_lenient")]
     pub website: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_opt_string_lenient")]
     pub host_name: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_opt_string_lenient")]
     pub ip_address: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_opt_string_lenient")]
     pub domain_name: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_opt_string_lenient")]
     pub target: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_opt_u32")]
     pub check_frequency: Option<u32>,
-    #[serde(default, deserialize_with = "deserialize_opt_u32")]
     pub timeout: Option<u32>,
-    #[serde(default, deserialize_with = "deserialize_vec_lenient")]
     pub monitor_groups: Vec<String>,
-    #[serde(default, deserialize_with = "deserialize_vec_lenient")]
     pub locations: Vec<String>,
-    #[serde(default, deserialize_with = "deserialize_opt_string_lenient")]
     pub location_profile_name: Option<String>,
-    #[serde(
-        default,
-        alias = "dependent_monitors",
-        deserialize_with = "deserialize_vec_lenient"
-    )]
     pub dependency_resource_ids: Vec<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+/// Wraps a lenient field parser so it can be used as a `MapAccess::next_value` target, the way
+/// serde's derive does for `deserialize_with`.
+macro_rules! lenient_field {
+    ($name:ident, $ty:ty, $parse:path) => {
+        struct $name($ty);
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                $parse(deserializer).map($name)
+            }
+        }
+    };
+}
+
+lenient_field!(LenientString, String, deserialize_string_lenient);
+lenient_field!(
+    LenientOptString,
+    Option<String>,
+    deserialize_opt_string_lenient
+);
+lenient_field!(LenientOptU32, Option<u32>, deserialize_opt_u32);
+lenient_field!(LenientVecString, Vec<String>, deserialize_vec_lenient);
+
+/// Keys of [`RawMonitorConfig`], in declaration order (aliases map to their field).
+#[derive(Clone, Copy)]
+enum MonitorConfigKey {
+    MonitorId,
+    DisplayName,
+    Name,
+    Type,
+    Website,
+    HostName,
+    IpAddress,
+    DomainName,
+    Target,
+    CheckFrequency,
+    Timeout,
+    MonitorGroups,
+    Locations,
+    LocationProfileName,
+    DependencyResourceIds,
+}
+
+impl MonitorConfigKey {
+    fn from_key(key: &str) -> Option<Self> {
+        Some(match key {
+            "monitor_id" => Self::MonitorId,
+            "display_name" => Self::DisplayName,
+            "name" => Self::Name,
+            "type" | "monitor_type" => Self::Type,
+            "website" => Self::Website,
+            "host_name" => Self::HostName,
+            "ip_address" => Self::IpAddress,
+            "domain_name" => Self::DomainName,
+            "target" => Self::Target,
+            "check_frequency" => Self::CheckFrequency,
+            "timeout" => Self::Timeout,
+            "monitor_groups" => Self::MonitorGroups,
+            "locations" => Self::Locations,
+            "location_profile_name" => Self::LocationProfileName,
+            "dependency_resource_ids" | "dependent_monitors" => Self::DependencyResourceIds,
+            _ => return None,
+        })
+    }
+
+    /// Name reported in `duplicate field` errors (the primary name, never an alias).
+    fn field_name(self) -> &'static str {
+        match self {
+            Self::MonitorId => "monitor_id",
+            Self::DisplayName => "display_name",
+            Self::Name => "name",
+            Self::Type => "type",
+            Self::Website => "website",
+            Self::HostName => "host_name",
+            Self::IpAddress => "ip_address",
+            Self::DomainName => "domain_name",
+            Self::Target => "target",
+            Self::CheckFrequency => "check_frequency",
+            Self::Timeout => "timeout",
+            Self::MonitorGroups => "monitor_groups",
+            Self::Locations => "locations",
+            Self::LocationProfileName => "location_profile_name",
+            Self::DependencyResourceIds => "dependency_resource_ids",
+        }
+    }
+}
+
+/// A map key: a known field, or an unknown name destined for `extra`.
+enum MonitorConfigField {
+    Known(MonitorConfigKey),
+    Other(String),
+}
+
+impl<'de> Deserialize<'de> for MonitorConfigField {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct KeyVisitor;
+        impl serde::de::Visitor<'_> for KeyVisitor {
+            type Value = MonitorConfigField;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("field identifier")
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(match MonitorConfigKey::from_key(v) {
+                    Some(k) => MonitorConfigField::Known(k),
+                    None => MonitorConfigField::Other(v.to_owned()),
+                })
+            }
+            fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(match MonitorConfigKey::from_key(&v) {
+                    Some(k) => MonitorConfigField::Known(k),
+                    None => MonitorConfigField::Other(v),
+                })
+            }
+        }
+        deserializer.deserialize_identifier(KeyVisitor)
+    }
+}
+
+/// Same behaviour as serde's derive for a struct with a `#[serde(flatten)]` map: it only
+/// accepts a map, rejects a repeated known field (aliases included) with serde's
+/// `duplicate field` error, parses known fields with the same lenient helpers, and keeps every
+/// other entry in `extra` in input order (a repeated unknown key keeps its last value). The
+/// derive first buffers unknown entries as `serde::__private::de::Content` and converts them
+/// afterwards; this parses them straight into `Value`, through the same `deserialize_any`.
+struct RawMonitorConfigVisitor;
+
+impl<'de> serde::de::Visitor<'de> for RawMonitorConfigVisitor {
+    type Value = RawMonitorConfig;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("struct RawMonitorConfig")
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        use serde::de::Error;
+
+        let mut monitor_id: Option<String> = None;
+        let mut strings: [Option<Option<String>>; 9] = Default::default();
+        let mut check_frequency: Option<Option<u32>> = None;
+        let mut timeout: Option<Option<u32>> = None;
+        let mut monitor_groups: Option<Vec<String>> = None;
+        let mut locations: Option<Vec<String>> = None;
+        let mut dependency_resource_ids: Option<Vec<String>> = None;
+        let mut extra = Map::new();
+
+        // Like the derive, a repeated field fails before its value is read.
+        fn dup<T, E: Error>(slot: &Option<T>, key: MonitorConfigKey) -> Result<(), E> {
+            if slot.is_some() {
+                Err(E::duplicate_field(key.field_name()))
+            } else {
+                Ok(())
+            }
+        }
+
+        while let Some(field) = map.next_key::<MonitorConfigField>()? {
+            use MonitorConfigKey as K;
+            let key = match field {
+                MonitorConfigField::Other(name) => {
+                    let value: Value = map.next_value()?;
+                    extra.insert(name, value);
+                    continue;
+                }
+                MonitorConfigField::Known(key) => key,
+            };
+            match key {
+                K::MonitorId => {
+                    dup(&monitor_id, key)?;
+                    monitor_id = Some(map.next_value::<LenientString>()?.0);
+                }
+                K::CheckFrequency | K::Timeout => {
+                    let slot = if matches!(key, K::CheckFrequency) {
+                        &mut check_frequency
+                    } else {
+                        &mut timeout
+                    };
+                    dup(slot, key)?;
+                    *slot = Some(map.next_value::<LenientOptU32>()?.0);
+                }
+                K::MonitorGroups | K::Locations | K::DependencyResourceIds => {
+                    let slot = match key {
+                        K::MonitorGroups => &mut monitor_groups,
+                        K::Locations => &mut locations,
+                        _ => &mut dependency_resource_ids,
+                    };
+                    dup(slot, key)?;
+                    *slot = Some(map.next_value::<LenientVecString>()?.0);
+                }
+                K::DisplayName
+                | K::Name
+                | K::Type
+                | K::Website
+                | K::HostName
+                | K::IpAddress
+                | K::DomainName
+                | K::Target
+                | K::LocationProfileName => {
+                    let idx = match key {
+                        K::DisplayName => 0,
+                        K::Name => 1,
+                        K::Type => 2,
+                        K::Website => 3,
+                        K::HostName => 4,
+                        K::IpAddress => 5,
+                        K::DomainName => 6,
+                        K::Target => 7,
+                        _ => 8,
+                    };
+                    dup(&strings[idx], key)?;
+                    strings[idx] = Some(map.next_value::<LenientOptString>()?.0);
+                }
+            }
+        }
+
+        let [
+            display_name,
+            name,
+            monitor_type,
+            website,
+            host_name,
+            ip_address,
+            domain_name,
+            target,
+            location_profile_name,
+        ] = strings.map(Option::unwrap_or_default);
+        Ok(RawMonitorConfig {
+            monitor_id: monitor_id.unwrap_or_default(),
+            display_name,
+            name,
+            monitor_type,
+            website,
+            host_name,
+            ip_address,
+            domain_name,
+            target,
+            check_frequency: check_frequency.unwrap_or_default(),
+            timeout: timeout.unwrap_or_default(),
+            monitor_groups: monitor_groups.unwrap_or_default(),
+            locations: locations.unwrap_or_default(),
+            location_profile_name,
+            dependency_resource_ids: dependency_resource_ids.unwrap_or_default(),
+            extra,
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for RawMonitorConfig {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_map(RawMonitorConfigVisitor)
+    }
 }
 
 impl RawMonitorConfig {
@@ -1523,5 +1753,236 @@ mod tests {
         assert_eq!(info.outage_count, Some(1));
         assert_eq!(info.mttr_secs, Some(30));
         assert_eq!(info.mtbf_secs, None);
+    }
+}
+
+#[cfg(test)]
+mod raw_monitor_config_tests {
+    use super::*;
+
+    /// Named like the real type so serde's messages (which use the Rust name) line up.
+    mod derived {
+        use super::super::*;
+
+        /// The original derive, kept as the reference the hand-written `Deserialize` must match.
+        #[derive(Debug, Deserialize)]
+        pub struct RawMonitorConfig {
+            #[serde(default, deserialize_with = "deserialize_string_lenient")]
+            pub monitor_id: String,
+            #[serde(default, deserialize_with = "deserialize_opt_string_lenient")]
+            pub display_name: Option<String>,
+            #[serde(default, deserialize_with = "deserialize_opt_string_lenient")]
+            pub name: Option<String>,
+            #[serde(
+                default,
+                rename = "type",
+                alias = "monitor_type",
+                deserialize_with = "deserialize_opt_string_lenient"
+            )]
+            pub monitor_type: Option<String>,
+            #[serde(default, deserialize_with = "deserialize_opt_string_lenient")]
+            pub website: Option<String>,
+            #[serde(default, deserialize_with = "deserialize_opt_string_lenient")]
+            pub host_name: Option<String>,
+            #[serde(default, deserialize_with = "deserialize_opt_string_lenient")]
+            pub ip_address: Option<String>,
+            #[serde(default, deserialize_with = "deserialize_opt_string_lenient")]
+            pub domain_name: Option<String>,
+            #[serde(default, deserialize_with = "deserialize_opt_string_lenient")]
+            pub target: Option<String>,
+            #[serde(default, deserialize_with = "deserialize_opt_u32")]
+            pub check_frequency: Option<u32>,
+            #[serde(default, deserialize_with = "deserialize_opt_u32")]
+            pub timeout: Option<u32>,
+            #[serde(default, deserialize_with = "deserialize_vec_lenient")]
+            pub monitor_groups: Vec<String>,
+            #[serde(default, deserialize_with = "deserialize_vec_lenient")]
+            pub locations: Vec<String>,
+            #[serde(default, deserialize_with = "deserialize_opt_string_lenient")]
+            pub location_profile_name: Option<String>,
+            #[serde(
+                default,
+                alias = "dependent_monitors",
+                deserialize_with = "deserialize_vec_lenient"
+            )]
+            pub dependency_resource_ids: Vec<String>,
+            #[serde(flatten)]
+            pub extra: Map<String, Value>,
+        }
+    }
+    use derived::RawMonitorConfig as RawMonitorConfigDerived;
+
+    impl From<RawMonitorConfigDerived> for RawMonitorConfig {
+        fn from(d: RawMonitorConfigDerived) -> Self {
+            RawMonitorConfig {
+                monitor_id: d.monitor_id,
+                display_name: d.display_name,
+                name: d.name,
+                monitor_type: d.monitor_type,
+                website: d.website,
+                host_name: d.host_name,
+                ip_address: d.ip_address,
+                domain_name: d.domain_name,
+                target: d.target,
+                check_frequency: d.check_frequency,
+                timeout: d.timeout,
+                monitor_groups: d.monitor_groups,
+                locations: d.locations,
+                location_profile_name: d.location_profile_name,
+                dependency_resource_ids: d.dependency_resource_ids,
+                extra: d.extra,
+            }
+        }
+    }
+
+    fn show(r: Result<RawMonitorConfig, serde_json::Error>) -> String {
+        match r {
+            // Debug shows `extra` in its iteration order, so order differences are caught too.
+            Ok(v) => format!("ok {v:?}"),
+            Err(e) => format!("err {e}"),
+        }
+    }
+
+    fn same(raw: &str) {
+        let derived = serde_json::from_str::<RawMonitorConfigDerived>(raw).map(Into::into);
+        assert_eq!(
+            show(serde_json::from_str(raw)),
+            show(derived),
+            "from_str: {raw}"
+        );
+        let derived =
+            serde_json::from_slice::<RawMonitorConfigDerived>(raw.as_bytes()).map(Into::into);
+        assert_eq!(
+            show(serde_json::from_slice(raw.as_bytes())),
+            show(derived),
+            "from_slice: {raw}"
+        );
+        let derived =
+            serde_json::from_reader::<_, RawMonitorConfigDerived>(raw.as_bytes()).map(Into::into);
+        assert_eq!(
+            show(serde_json::from_reader(raw.as_bytes())),
+            show(derived),
+            "from_reader: {raw}"
+        );
+        if let Ok(v) = serde_json::from_str::<Value>(raw) {
+            let derived =
+                serde_json::from_value::<RawMonitorConfigDerived>(v.clone()).map(Into::into);
+            assert_eq!(
+                show(serde_json::from_value(v)),
+                show(derived),
+                "from_value: {raw}"
+            );
+        }
+        let list = format!("[{raw},{raw}]");
+        let derived: Result<Vec<RawMonitorConfig>, _> =
+            serde_json::from_str::<Vec<RawMonitorConfigDerived>>(&list)
+                .map(|v| v.into_iter().map(Into::into).collect());
+        let ours = serde_json::from_str::<Vec<RawMonitorConfig>>(&list);
+        assert_eq!(format!("{ours:?}"), format!("{derived:?}"), "list: {list}");
+    }
+
+    #[test]
+    fn hand_written_matches_derive_on_edge_cases() {
+        let cases = [
+            r#"{"monitor_id":"1","display_name":"a","type":"URL","x":1,"y":[1,{"z":null}]}"#,
+            r#"{"monitor_id":5,"type":"URL","monitor_type":"DNS"}"#,
+            r#"{"monitor_type":"DNS"}"#,
+            r#"{"dependent_monitors":["1"],"dependency_resource_ids":["2"]}"#,
+            r#"{"dependent_monitors":[1,"2",null]}"#,
+            r#"{"monitor_id":"1","monitor_id":"2"}"#,
+            r#"{"x":1,"x":2,"y":3,"x":4}"#,
+            r#"{"check_frequency":"5","timeout":-1}"#,
+            r#"{"check_frequency":5.5,"timeout":"x"}"#,
+            r#"{"check_frequency":99999999999}"#,
+            r#"{"monitor_groups":"g","locations":{"a":1}}"#,
+            r#"{"monitor_groups":[1,2]}"#,
+            r#"{"name":true,"website":12.5,"host_name":["a"],"ip_address":{"a":1}}"#,
+            r#"{"t\u0079pe":"URL","\u0078":1}"#,
+            r#"{"big":1e400}"#,
+            r#"{"type":1e400}"#,
+            r#"{"n":-0,"m":18446744073709551616,"k":-9223372036854775809}"#,
+            r#"{"s":"caf\u00e9 \ud83d\ude00"}"#,
+            r#"{}"#,
+            r#"[]"#,
+            r#"["1","a"]"#,
+            r#"null"#,
+            r#""str""#,
+            r#"{"monitor_id":"1",}"#,
+            r#"{"monitor_id":"1""#,
+            r#"{"a":[1,2,]}"#,
+            r#"{"a":01}"#,
+            r#"{"location_profile_name":null,"target":null,"domain_name":"d"}"#,
+            r#"{"extra":{"nested":true},"name":"n"}"#,
+        ];
+        for raw in cases {
+            same(raw);
+        }
+    }
+
+    #[test]
+    fn hand_written_matches_derive_on_random_objects() {
+        let mut seed: u64 = 0x0dd5_eed0_1234_5678;
+        let mut next = |n: usize| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((seed >> 33) as usize) % n
+        };
+        let keys = [
+            "monitor_id",
+            "display_name",
+            "name",
+            "type",
+            "monitor_type",
+            "website",
+            "host_name",
+            "ip_address",
+            "domain_name",
+            "target",
+            "check_frequency",
+            "timeout",
+            "monitor_groups",
+            "locations",
+            "location_profile_name",
+            "dependency_resource_ids",
+            "dependent_monitors",
+            "threshold_profile_id",
+            "user_group_ids",
+            "action_ids",
+            "azure_sub",
+            "Type",
+            "extra",
+        ];
+        let values = [
+            "\"s\"",
+            "\"\"",
+            "\" 7 \"",
+            "\"-\"",
+            "1",
+            "-2",
+            "3.5",
+            "true",
+            "null",
+            "[\"a\",\"b\"]",
+            "[1,null]",
+            "[]",
+            "{}",
+            "{\"k\":[1]}",
+            "1e400",
+            "4294967296",
+            "\"\\u00e9\"",
+        ];
+        for _ in 0..6000 {
+            let n = next(7);
+            let mut parts = Vec::with_capacity(n);
+            for _ in 0..n {
+                parts.push(format!(
+                    "\"{}\":{}",
+                    keys[next(keys.len())],
+                    values[next(values.len())]
+                ));
+            }
+            same(&format!("{{{}}}", parts.join(",")));
+        }
     }
 }
