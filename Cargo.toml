@@ -22,9 +22,9 @@ flate2 = "1.1.11"
 keyring = "4.2.0"
 mimalloc = { version = "0.1.52", default-features = false }
 open = "5.4.5"
-reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "http2", "gzip", "brotli", "form"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "http2", "gzip", "brotli", "form"] }
 rmcp = { version = "3.12.1", features = ["server", "macros", "transport-io"] }
-rustls = { version = "0.23.49", default-features = false, features = ["std", "tls12", "aws_lc_rs"] }
+rustls = { version = "0.23.49", default-features = false, features = ["std", "tls12", "ring"] }
 schemars = "1.2"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["raw_value"] }
