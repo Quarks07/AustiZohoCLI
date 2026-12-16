@@ -1,3 +1,4 @@
+use std::borrow::Borrow;
 use std::cmp::Ordering;
 use std::str::FromStr;
 
@@ -161,6 +162,7 @@ pub(crate) fn tokenize_search_query(raw: &str) -> Option<(String, Vec<String>)> 
     Some((trimmed, tokens))
 }
 
+#[cfg(test)]
 fn slice_matches_exact<'a>(slice: &[&'a str], tok: &str, cache: &mut Option<Vec<&'a str>>) -> bool {
     if tok.len() <= 2 {
         let ws = cache.get_or_insert_with(|| {
@@ -176,6 +178,7 @@ fn slice_matches_exact<'a>(slice: &[&'a str], tok: &str, cache: &mut Option<Vec<
     }
 }
 
+#[cfg(test)]
 fn slice_matches_stemmed(slice: &[&str], tok: &str) -> bool {
     if tok.len() >= 5 && tok.ends_with('s') {
         let singular = &tok[..tok.len() - 1];
@@ -190,6 +193,7 @@ pub(crate) type SearchScore = (bool, usize, usize, usize);
 /// Scores how well lowercased haystacks match `(raw_query, tokens)`.
 /// `primary_count` marks how many leading entries in `haystacks` are primary identifiers/paths/names.
 /// Returns `(exact_phrase, exact_token_hits, primary_field_hits, total_token_hits)`.
+#[cfg(test)]
 pub(crate) fn score_tokenized_match(
     haystacks: &[&str],
     primary_count: usize,
@@ -319,7 +323,11 @@ pub(crate) fn score_tokenized_match_ci(
     (exact, exact_tok_hits, primary_hits, total_hits)
 }
 
-pub fn filter_monitors(items: Vec<MonitorRecord>, filter: &MonitorFilter) -> Vec<MonitorRecord> {
+pub fn filter_monitors<T, I>(items: I, filter: &MonitorFilter) -> Vec<T>
+where
+    T: Borrow<MonitorRecord>,
+    I: IntoIterator<Item = T>,
+{
     let type_filter = filter
         .monitor_type
         .as_deref()
@@ -334,9 +342,10 @@ pub fn filter_monitors(items: Vec<MonitorRecord>, filter: &MonitorFilter) -> Vec
         .map(str::to_ascii_lowercase);
     let search_query = filter.search.as_deref().and_then(tokenize_search_query);
 
-    let mut matched: Vec<(SearchScore, MonitorRecord)> = items
+    let mut matched: Vec<(SearchScore, T)> = items
         .into_iter()
-        .filter_map(|m| {
+        .filter_map(|item| {
+            let m = item.borrow();
             if filter.only_issues && !m.status.is_issue() {
                 return None;
             }
@@ -350,28 +359,20 @@ pub fn filter_monitors(items: Vec<MonitorRecord>, filter: &MonitorFilter) -> Vec
             }
             if let Some(ref grp) = group_filter {
                 let id_match = m.group_ids.iter().any(|g| g.eq_ignore_ascii_case(grp));
-                let name_match = m
-                    .group_names
-                    .iter()
-                    .any(|g| g.to_ascii_lowercase().contains(grp));
+                let name_match = m.group_names.iter().any(|g| contains_ascii_ci(g, grp));
                 if !id_match && !name_match {
                     return None;
                 }
             }
             let score = if let Some((ref raw_q, ref tokens)) = search_query {
-                let name_lc = m.name.to_ascii_lowercase();
-                let id_lc = m.monitor_id.to_ascii_lowercase();
-                let type_lc = m.monitor_type.to_ascii_lowercase();
-                let target_lc = m.target.as_deref().unwrap_or_default().to_ascii_lowercase();
-                let status_lc = m.status.label().to_ascii_lowercase();
-                let reason_lc = m
-                    .outage_reason
-                    .as_deref()
-                    .unwrap_or_default()
-                    .to_ascii_lowercase();
-                let score = score_tokenized_match(
+                let score = score_tokenized_match_ci(
                     &[
-                        &name_lc, &id_lc, &type_lc, &target_lc, &status_lc, &reason_lc,
+                        &m.name,
+                        &m.monitor_id,
+                        &m.monitor_type,
+                        m.target.as_deref().unwrap_or_default(),
+                        m.status.label(),
+                        m.outage_reason.as_deref().unwrap_or_default(),
                     ],
                     4,
                     raw_q,
@@ -384,7 +385,7 @@ pub fn filter_monitors(items: Vec<MonitorRecord>, filter: &MonitorFilter) -> Vec
             } else {
                 (false, 0, 0, 0)
             };
-            Some((score, m))
+            Some((score, item))
         })
         .collect();
 
@@ -402,8 +403,13 @@ fn cmp_ascii_ci(a: &str, b: &str) -> std::cmp::Ordering {
         .cmp(b.bytes().map(|c| c.to_ascii_lowercase()))
 }
 
-pub fn sort_monitors(items: &mut [MonitorRecord], sort_by: MonitorSortField, order: SortOrder) {
+pub fn sort_monitors<T: Borrow<MonitorRecord>>(
+    items: &mut [T],
+    sort_by: MonitorSortField,
+    order: SortOrder,
+) {
     items.sort_by(|a, b| {
+        let (a, b) = (a.borrow(), b.borrow());
         let primary = match sort_by {
             MonitorSortField::Name => order.apply(cmp_ascii_ci(&a.name, &b.name)),
             MonitorSortField::Status => {
@@ -839,6 +845,61 @@ mod tests {
                     a.eq_ignore_ascii_case(&lower_b),
                     lower_a == lower_b,
                     "{a:?} vs {b:?}"
+                );
+            }
+        }
+    }
+
+    /// Tiny deterministic generator so the equivalence check needs no extra crates.
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn next(&mut self) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            self.0 >> 33
+        }
+
+        fn text(&mut self, max_len: u64) -> String {
+            const PIECES: &[&str] = &[
+                "a", "B", "c", "D", "s", "S", "e", "monitor", "Monitors", "STATUS", "api", "Api",
+                "x9", "42", " ", "-", ".", "_", "/", ",", "\u{e9}", "\u{dc}", "\u{df}",
+                "\u{130}", "\u{212a}", "caf\u{e9}", "payments", "PAYMENT", "ok", "OK",
+            ];
+            let len = self.next() % (max_len + 1);
+            (0..len)
+                .map(|_| PIECES[(self.next() % PIECES.len() as u64) as usize])
+                .collect()
+        }
+    }
+
+    #[test]
+    fn case_insensitive_scorer_matches_lowercased_scorer() {
+        let mut rng = Lcg(0x5eed);
+        for _ in 0..20_000 {
+            let hay: Vec<String> = (0..6).map(|_| rng.text(8)).collect();
+            let query = rng.text(4);
+            let Some((raw_q, tokens)) = tokenize_search_query(&query) else {
+                continue;
+            };
+            let lowered: Vec<String> = hay.iter().map(|h| h.to_ascii_lowercase()).collect();
+            let lowered_refs: Vec<&str> = lowered.iter().map(String::as_str).collect();
+            let hay_refs: Vec<&str> = hay.iter().map(String::as_str).collect();
+            for primary in [0usize, 3, 4, 6] {
+                assert_eq!(
+                    score_tokenized_match(&lowered_refs, primary, &raw_q, &tokens),
+                    score_tokenized_match_ci(&hay_refs, primary, &raw_q, &tokens),
+                    "hay={hay:?} query={query:?} primary={primary}"
+                );
+            }
+            let needle = rng.text(2).to_ascii_lowercase();
+            for h in &hay {
+                assert_eq!(
+                    h.to_ascii_lowercase().contains(&needle),
+                    contains_ascii_ci(h, &needle),
+                    "hay={h:?} needle={needle:?}"
                 );
             }
         }

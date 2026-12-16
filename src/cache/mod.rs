@@ -413,7 +413,7 @@ fn try_sync_dashboard_from_disk(
                 extra_groups.as_ref(),
             );
             let overview = compute_dashboard_overview_sync(
-                monitors,
+                &monitors,
                 scope.only_issues,
                 scope.group.as_deref(),
                 true,
@@ -464,7 +464,7 @@ fn try_sync_dashboard_from_disk(
                 raw_cfgs.as_deref(),
                 Some(&groups_map),
             );
-            let rows = compute_dashboard_by_group_sync(monitors, &groups_map, sort_by, order);
+            let rows = compute_dashboard_by_group_sync(&monitors, &groups_map, sort_by, order);
             print_rows(&rows, cli.format, cols.as_deref())?;
             Ok(Some(()))
         }
@@ -482,7 +482,7 @@ fn try_sync_dashboard_from_disk(
                 raw_cfgs.as_deref(),
                 extra_groups.as_ref(),
             );
-            let rows = compute_dashboard_by_type_sync(monitors, sort_by, order);
+            let rows = compute_dashboard_by_type_sync(&monitors, sort_by, order);
             print_rows(&rows, cli.format, cols.as_deref())?;
             Ok(Some(()))
         }

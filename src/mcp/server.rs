@@ -193,17 +193,11 @@ impl Site24x7McpServer {
                     .saturating_mul(limit)
             });
 
-            let (all_records, cache_hit, fetched_at) = self
+            let (window, total_count, cache_hit, fetched_at) = self
                 .service
-                .query_monitors(&filter, sort_by, order, params.refresh)
+                .query_monitors_window(&filter, sort_by, order, params.refresh, offset, limit)
                 .await?;
-            let total_count = all_records.len();
-            let items: Vec<MonitorRecord> = all_records
-                .into_iter()
-                .skip(offset)
-                .take(limit)
-                .map(slim_monitor_record)
-                .collect();
+            let items: Vec<MonitorRecord> = window.into_iter().map(slim_monitor_record).collect();
             let returned = items.len();
             let next = offset.saturating_add(returned);
             let truncated = next < total_count;

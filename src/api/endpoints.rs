@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration as StdDuration;
 
 use chrono::{DateTime, Local, NaiveDate, Utc};
@@ -52,6 +52,29 @@ struct CacheFetch<T> {
     fetched_at: DateTime<Utc>,
 }
 
+/// Last enriched monitor list, keyed by the identity of the cached inputs it was built from.
+/// `Weak` keys keep the allocations alive (so addresses cannot be reused) without keeping the
+/// payloads themselves alive once the TTL caches drop them.
+struct MonitorsMemo {
+    status: Weak<RawCurrentStatusData>,
+    meta: Option<Weak<Vec<RawMonitorConfig>>>,
+    include_groups_api: bool,
+    groups: Option<Weak<Vec<RawMonitorGroup>>>,
+    records: Arc<Vec<MonitorRecord>>,
+}
+
+fn same_arc<T>(weak: &Weak<T>, arc: &Arc<T>) -> bool {
+    std::ptr::eq(weak.as_ptr(), Arc::as_ptr(arc))
+}
+
+fn same_opt_arc<T>(weak: Option<&Weak<T>>, arc: Option<&Arc<T>>) -> bool {
+    match (weak, arc) {
+        (Some(w), Some(a)) => same_arc(w, a),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 enum TargetKind {
     Monitor {
         id: String,
@@ -80,6 +103,7 @@ pub struct Site24x7Service {
     groups_inflight: Arc<Mutex<()>>,
     locations_inflight: Arc<Mutex<()>>,
     last_fetch_meta: Arc<RwLock<Option<CacheMetadata>>>,
+    monitors_memo: Arc<std::sync::Mutex<Option<MonitorsMemo>>>,
     rca_endpoints: RcaEndpoints,
 }
 
@@ -97,6 +121,7 @@ impl Site24x7Service {
             groups_inflight: Arc::new(Mutex::new(())),
             locations_inflight: Arc::new(Mutex::new(())),
             last_fetch_meta: Arc::new(RwLock::new(None)),
+            monitors_memo: Arc::new(std::sync::Mutex::new(None)),
             rca_endpoints: RcaEndpoints::new(rca_config),
         }
     }
@@ -110,6 +135,7 @@ impl Site24x7Service {
             groups_inflight: Arc::new(Mutex::new(())),
             locations_inflight: Arc::new(Mutex::new(())),
             last_fetch_meta: Arc::new(RwLock::new(None)),
+            monitors_memo: Arc::new(std::sync::Mutex::new(None)),
             rca_endpoints: RcaEndpoints::new(RcaEndpointConfig::default()),
         }
     }
@@ -136,6 +162,7 @@ impl Site24x7Service {
             guard.monitor_groups = None;
             guard.location_names = None;
         }
+        self.clear_monitors_memo();
         self.client.invalidate_response_cache().await;
     }
 
@@ -169,14 +196,34 @@ impl Site24x7Service {
         order: SortOrder,
         refresh: Option<bool>,
     ) -> Result<(Vec<MonitorRecord>, bool, String), AppError> {
+        let (records, total, cache_hit, fetched_at) = self
+            .query_monitors_window(filter, sort_by, order, refresh, 0, usize::MAX)
+            .await?;
+        debug_assert_eq!(records.len(), total);
+        Ok((records, cache_hit, fetched_at))
+    }
+
+    /// Filters and sorts the cached fleet by reference and clones only `skip..skip+take`.
+    /// Returns `(window, total_matches, cache_hit, fetched_at)`.
+    pub async fn query_monitors_window(
+        &self,
+        filter: &MonitorFilter,
+        sort_by: Option<MonitorSortField>,
+        order: SortOrder,
+        refresh: Option<bool>,
+        skip: usize,
+        take: usize,
+    ) -> Result<(Vec<MonitorRecord>, usize, bool, String), AppError> {
         let fetch = self
             .load_enriched_monitors_with_meta(refresh.unwrap_or(false))
             .await?;
-        let mut records = filter_monitors(fetch.data, filter);
+        let mut refs: Vec<&MonitorRecord> = filter_monitors(fetch.data.iter(), filter);
         if let Some(col) = sort_by {
-            sort_monitors(&mut records, col, order);
+            sort_monitors(&mut refs, col, order);
         }
-        Ok((records, fetch.cache_hit, fetch.fetched_at.to_rfc3339()))
+        let total = refs.len();
+        let window = refs.into_iter().skip(skip).take(take).cloned().collect();
+        Ok((window, total, fetch.cache_hit, fetch.fetched_at.to_rfc3339()))
     }
 
     /// Lists current monitor statuses enriched with cached `/monitors` target metadata and group names.
@@ -189,13 +236,26 @@ impl Site24x7Service {
         limit: usize,
         refresh: Option<bool>,
     ) -> Result<PaginatedResult<MonitorRecord>, AppError> {
-        let (records, cache_hit, fetched_at) = self
-            .query_monitors(filter, Some(sort_by), order, refresh)
+        let page = page.max(1);
+        let limit = limit.max(1);
+        let start = (page - 1).saturating_mul(limit);
+        let (items, total_items, cache_hit, fetched_at) = self
+            .query_monitors_window(filter, Some(sort_by), order, refresh, start, limit)
             .await?;
-        let mut out = paginate(records, page, limit);
-        out.cache_hit = Some(cache_hit);
-        out.fetched_at = Some(fetched_at);
-        Ok(out)
+        let total_pages = if total_items == 0 {
+            0
+        } else {
+            total_items.div_ceil(limit)
+        };
+        Ok(PaginatedResult {
+            items,
+            page,
+            limit,
+            total_items,
+            total_pages,
+            cache_hit: Some(cache_hit),
+            fetched_at: Some(fetched_at),
+        })
     }
 
     /// Resolves a monitor by exact `monitor_id` or case-insensitive `name` and merges live status
@@ -221,7 +281,7 @@ impl Site24x7Service {
                     // Fallback for offline `--mock` / test routers that only serve `/current_status`.
                     if let Ok(monitors) = self.load_monitors_core(false, false).await
                         && let Some(summary) =
-                            monitors.data.into_iter().find(|m| m.monitor_id == trimmed)
+                            monitors.data.iter().find(|m| m.monitor_id == trimmed).cloned()
                     {
                         return Ok(build_monitor_detail_with_notes(summary, raw_cfg, notes));
                     }
@@ -236,10 +296,11 @@ impl Site24x7Service {
         let monitors = self.load_monitors_core(false, false).await?.data;
         let needle = trimmed.to_ascii_lowercase();
         let summary = monitors
-            .into_iter()
+            .iter()
             .find(|m| {
                 m.monitor_id.eq_ignore_ascii_case(&needle) || m.name.eq_ignore_ascii_case(&needle)
             })
+            .cloned()
             .ok_or_else(|| {
                 AppError::ResourceNotFound(format!("Monitor '{id_or_name}' not found"))
             })?;
@@ -330,7 +391,7 @@ impl Site24x7Service {
             .load_enriched_monitors_with_meta(refresh.unwrap_or(false))
             .await?;
         Ok(compute_dashboard_overview_sync(
-            fetch.data,
+            &fetch.data,
             only_issues,
             group_id,
             fetch.cache_hit,
@@ -350,7 +411,7 @@ impl Site24x7Service {
         );
         let monitors = monitors_res?;
         Ok(compute_dashboard_by_group_sync(
-            monitors, &groups, sort_by, order,
+            &monitors, &groups, sort_by, order,
         ))
     }
 
@@ -361,7 +422,7 @@ impl Site24x7Service {
         order: SortOrder,
     ) -> Result<Vec<DashboardGroupSummary>, AppError> {
         let monitors = self.load_monitors_core(false, false).await?.data;
-        Ok(compute_dashboard_by_type_sync(monitors, sort_by, order))
+        Ok(compute_dashboard_by_type_sync(&monitors, sort_by, order))
     }
 
     /// Combines active alarms and recent outage events, applies filters & sorting, and paginates.
@@ -1031,9 +1092,9 @@ impl Site24x7Service {
 
         if mon_name.trim().is_empty()
             && let Ok(fetch) = self.load_monitors_core(false, false).await
-            && let Some(m) = fetch.data.into_iter().find(|m| m.monitor_id == mon_id)
+            && let Some(m) = fetch.data.iter().find(|m| m.monitor_id == mon_id)
         {
-            mon_name = m.name;
+            mon_name = m.name.clone();
         }
 
         let (mut min_v, mut avg_v, mut max_v, mut latest_v, mut count) =
@@ -1156,13 +1217,13 @@ impl Site24x7Service {
 
         if (resolved_name.trim().is_empty() || resolved_type.trim().is_empty())
             && let Ok(fetch) = self.load_monitors_core(false, false).await
-            && let Some(m) = fetch.data.into_iter().find(|m| m.monitor_id == resolved_id)
+            && let Some(m) = fetch.data.iter().find(|m| m.monitor_id == resolved_id)
         {
             if resolved_name.trim().is_empty() {
-                resolved_name = m.name;
+                resolved_name = m.name.clone();
             }
             if resolved_type.trim().is_empty() {
-                resolved_type = m.monitor_type;
+                resolved_type = m.monitor_type.clone();
             }
         }
 
@@ -1328,9 +1389,9 @@ impl Site24x7Service {
 
         if default_name.trim().is_empty()
             && let Ok(fetch) = self.load_monitors_core(false, false).await
-            && let Some(m) = fetch.data.into_iter().find(|m| m.monitor_id == default_id)
+            && let Some(m) = fetch.data.iter().find(|m| m.monitor_id == default_id)
         {
-            default_name = m.name;
+            default_name = m.name.clone();
         }
 
         let needs_loc_lookup = raw_items.iter().any(|item| {
@@ -1929,12 +1990,15 @@ impl Site24x7Service {
     pub(crate) async fn load_enriched_monitors_cached(
         &self,
         refresh: bool,
-    ) -> Result<(Vec<MonitorRecord>, bool, DateTime<Utc>), AppError> {
+    ) -> Result<(Arc<Vec<MonitorRecord>>, bool, DateTime<Utc>), AppError> {
         let fetch = self.load_enriched_monitors_with_meta(refresh).await?;
         Ok((fetch.data, fetch.cache_hit, fetch.fetched_at))
     }
 
-    async fn load_enriched_monitors(&self, refresh: bool) -> Result<Vec<MonitorRecord>, AppError> {
+    async fn load_enriched_monitors(
+        &self,
+        refresh: bool,
+    ) -> Result<Arc<Vec<MonitorRecord>>, AppError> {
         self.load_enriched_monitors_with_meta(refresh)
             .await
             .map(|f| f.data)
@@ -1943,37 +2007,89 @@ impl Site24x7Service {
     async fn load_enriched_monitors_with_meta(
         &self,
         refresh: bool,
-    ) -> Result<CacheFetch<Vec<MonitorRecord>>, AppError> {
+    ) -> Result<CacheFetch<Arc<Vec<MonitorRecord>>>, AppError> {
         self.load_monitors_core(refresh, true).await
+    }
+
+    fn clear_monitors_memo(&self) {
+        if let Ok(mut memo) = self.monitors_memo.lock() {
+            *memo = None;
+        }
+    }
+
+    /// Returns the memoized monitor list when it was built from exactly these cached inputs.
+    fn memo_lookup(
+        &self,
+        status: &Arc<RawCurrentStatusData>,
+        meta: Option<&Arc<Vec<RawMonitorConfig>>>,
+        include_groups_api: bool,
+    ) -> Option<(Arc<Vec<MonitorRecord>>, bool)> {
+        let memo = self.monitors_memo.lock().ok()?;
+        let memo = memo.as_ref()?;
+        if memo.include_groups_api != include_groups_api
+            || !same_arc(&memo.status, status)
+            || !same_opt_arc(memo.meta.as_ref(), meta)
+        {
+            return None;
+        }
+        Some((Arc::clone(&memo.records), memo.groups.is_some()))
     }
 
     async fn load_monitors_core(
         &self,
         refresh: bool,
         include_groups_api: bool,
-    ) -> Result<CacheFetch<Vec<MonitorRecord>>, AppError> {
+    ) -> Result<CacheFetch<Arc<Vec<MonitorRecord>>>, AppError> {
         let (status_res, meta_res) = tokio::join!(
             self.fetch_current_status(refresh),
             self.client.get_monitors_metadata_shared(),
         );
         let status_fetch = status_res?;
-        let (flattened, inline_groups) = flatten_current_status(&status_fetch.data);
-
-        let metadata_list = meta_res;
-        let metadata_map: HashMap<&str, &RawMonitorConfig> = match &metadata_list {
-            Ok(list) => list.iter().map(|m| (m.monitor_id.as_str(), m)).collect(),
+        let meta_arc = match meta_res {
+            Ok(list) => Some(list),
             Err(err) => {
                 tracing::debug!(
                     error = %err,
                     "Skipping /monitors metadata enrichment; returning /current_status data"
                 );
-                HashMap::new()
+                None
             }
+        };
+
+        // Same inputs as the last build: reuse it. When that build consulted /monitor_groups,
+        // fetch it again (same request pattern as before) and reuse only if it is unchanged.
+        if let Some((records, used_groups)) =
+            self.memo_lookup(&status_fetch.data, meta_arc.as_ref(), include_groups_api)
+        {
+            let reuse = if used_groups {
+                let groups = self.fetch_monitor_groups_logged(refresh).await;
+                let memo = self.monitors_memo.lock().ok();
+                memo.as_ref()
+                    .and_then(|m| m.as_ref())
+                    .is_some_and(|m| same_opt_arc(m.groups.as_ref(), groups.as_ref()))
+            } else {
+                true
+            };
+            if reuse {
+                return Ok(CacheFetch {
+                    data: records,
+                    cache_hit: status_fetch.cache_hit,
+                    fetched_at: status_fetch.fetched_at,
+                });
+            }
+        }
+
+        let (flattened, inline_groups) = flatten_current_status(&status_fetch.data);
+
+        let metadata_map: HashMap<&str, &RawMonitorConfig> = match &meta_arc {
+            Some(list) => list.iter().map(|m| (m.monitor_id.as_str(), m)).collect(),
+            None => HashMap::new(),
         };
 
         // Only fetch /monitor_groups when explicitly requested AND any monitor references
         // a group_id not already mapped by inline `monitor_groups` in /current_status.
         let mut merged_groups = inline_groups;
+        let mut groups_used: Option<Option<Arc<Vec<RawMonitorGroup>>>> = None;
         if include_groups_api {
             let needs_groups_api = flattened.iter().any(|raw| {
                 let gids = if !raw.group_ids.is_empty() {
@@ -1988,9 +2104,13 @@ impl Site24x7Service {
                 gids.iter().any(|gid| !merged_groups.contains_key(gid))
             });
             if needs_groups_api {
-                for (gid, gname) in self.load_groups_map(refresh).await {
-                    merged_groups.insert(gid, gname);
+                let groups = self.fetch_monitor_groups_logged(refresh).await;
+                if let Some(list) = &groups {
+                    for g in list.iter() {
+                        merged_groups.insert(g.group_id.clone(), g.display_name.clone());
+                    }
                 }
+                groups_used = Some(groups);
             }
         }
 
@@ -2037,12 +2157,39 @@ impl Site24x7Service {
                 target,
             });
         }
+        drop(metadata_map);
+
+        let records = Arc::new(records);
+        if let Ok(mut memo) = self.monitors_memo.lock() {
+            *memo = Some(MonitorsMemo {
+                status: Arc::downgrade(&status_fetch.data),
+                meta: meta_arc.as_ref().map(Arc::downgrade),
+                include_groups_api,
+                groups: groups_used.map(|g| match g {
+                    Some(arc) => Arc::downgrade(&arc),
+                    // Sentinel that never matches a live Arc: forces a rebuild next time.
+                    None => Weak::new(),
+                }),
+                records: Arc::clone(&records),
+            });
+        }
 
         Ok(CacheFetch {
             data: records,
             cache_hit: status_fetch.cache_hit,
             fetched_at: status_fetch.fetched_at,
         })
+    }
+
+    /// `fetch_monitor_groups` with the same debug log `load_groups_map` emits on failure.
+    async fn fetch_monitor_groups_logged(&self, refresh: bool) -> Option<Arc<Vec<RawMonitorGroup>>> {
+        match self.fetch_monitor_groups(refresh).await {
+            Ok(groups) => Some(groups.data),
+            Err(err) => {
+                tracing::debug!(error = %err, "Failed to load /monitor_groups map");
+                None
+            }
+        }
     }
 
     async fn load_groups_map(&self, refresh: bool) -> HashMap<String, String> {
@@ -2402,23 +2549,28 @@ pub(crate) fn build_monitor_groups_sync(
 }
 
 pub(crate) fn compute_dashboard_overview_sync(
-    mut monitors: Vec<MonitorRecord>,
+    all_monitors: &[MonitorRecord],
     only_issues: bool,
     group_id: Option<&str>,
     cache_hit: bool,
     fetched_at: DateTime<Utc>,
 ) -> DashboardOverview {
-    if let Some(grp_filter) = group_id.map(str::trim).filter(|s| !s.is_empty()) {
-        let grp_lower = grp_filter.to_ascii_lowercase();
-        monitors.retain(|m| {
-            m.group_ids
+    let monitors: Vec<&MonitorRecord> =
+        if let Some(grp_filter) = group_id.map(str::trim).filter(|s| !s.is_empty()) {
+            all_monitors
                 .iter()
-                .any(|g| g.to_ascii_lowercase() == grp_lower)
-                || m.group_names
-                    .iter()
-                    .any(|g| g.to_ascii_lowercase() == grp_lower)
-        });
-    }
+                .filter(|m| {
+                    m.group_ids
+                        .iter()
+                        .any(|g| g.eq_ignore_ascii_case(grp_filter))
+                        || m.group_names
+                            .iter()
+                            .any(|g| g.eq_ignore_ascii_case(grp_filter))
+                })
+                .collect()
+        } else {
+            all_monitors.iter().collect()
+        };
 
     let total_monitors = monitors.len();
     let mut up = 0usize;
@@ -2471,7 +2623,7 @@ pub(crate) fn compute_dashboard_overview_sync(
         monitors
             .iter()
             .filter(|m| m.response_time_ms.is_some_and(|rt| rt > threshold))
-            .cloned()
+            .map(|m| (*m).clone())
             .collect()
     } else {
         Vec::new()
@@ -2485,7 +2637,7 @@ pub(crate) fn compute_dashboard_overview_sync(
     let mut failing_monitors: Vec<MonitorRecord> = monitors
         .iter()
         .filter(|m| m.status.is_issue())
-        .cloned()
+        .map(|m| (*m).clone())
         .collect();
     sort_monitors(
         &mut failing_monitors,
@@ -2493,16 +2645,16 @@ pub(crate) fn compute_dashboard_overview_sync(
         SortOrder::Asc,
     );
 
-    let mut slowest_pool: Vec<MonitorRecord> = monitors
+    let mut slowest_refs: Vec<&MonitorRecord> = monitors
         .into_iter()
         .filter(|m| m.response_time_ms.is_some() && (!only_issues || m.status.is_issue()))
         .collect();
     sort_monitors(
-        &mut slowest_pool,
+        &mut slowest_refs,
         MonitorSortField::ResponseTime,
         SortOrder::Desc,
     );
-    slowest_pool.truncate(5);
+    let slowest_pool: Vec<MonitorRecord> = slowest_refs.into_iter().take(5).cloned().collect();
 
     DashboardOverview {
         total_monitors,
@@ -2526,46 +2678,46 @@ pub(crate) fn compute_dashboard_overview_sync(
 }
 
 pub(crate) fn compute_dashboard_by_group_sync(
-    monitors: Vec<MonitorRecord>,
+    monitors: &[MonitorRecord],
     groups: &HashMap<String, String>,
     sort_by: DashboardSortField,
     order: SortOrder,
 ) -> Vec<DashboardGroupSummary> {
-    let mut buckets: HashMap<String, (String, Vec<MonitorRecord>)> =
+    let mut buckets: HashMap<String, (String, DashboardAcc)> =
         HashMap::with_capacity(groups.len() + 1);
     for (gid, gname) in groups {
-        buckets.insert(gid.clone(), (gname.clone(), Vec::new()));
+        buckets.insert(gid.clone(), (gname.clone(), DashboardAcc::default()));
     }
 
     for m in monitors {
         if m.group_ids.is_empty() {
             buckets
                 .entry("ungrouped".to_string())
-                .or_insert_with(|| ("Ungrouped".to_string(), Vec::new()))
+                .or_insert_with(|| ("Ungrouped".to_string(), DashboardAcc::default()))
                 .1
-                .push(m);
+                .add(m);
         } else {
             for (idx, gid) in m.group_ids.iter().enumerate() {
-                let gname = groups
-                    .get(gid)
-                    .cloned()
-                    .or_else(|| m.group_names.get(idx).cloned())
-                    .unwrap_or_else(|| gid.clone());
-                buckets
-                    .entry(gid.clone())
-                    .or_insert_with(|| (gname, Vec::new()))
-                    .1
-                    .push(m.clone());
+                if let Some(bucket) = buckets.get_mut(gid) {
+                    bucket.1.add(m);
+                } else {
+                    let gname = groups
+                        .get(gid)
+                        .cloned()
+                        .or_else(|| m.group_names.get(idx).cloned())
+                        .unwrap_or_else(|| gid.clone());
+                    let mut acc = DashboardAcc::default();
+                    acc.add(m);
+                    buckets.insert(gid.clone(), (gname, acc));
+                }
             }
         }
     }
 
     let mut summaries: Vec<DashboardGroupSummary> = buckets
         .into_iter()
-        .filter(|(_, (_, list))| !list.is_empty())
-        .map(|(bucket_id, (bucket_name, list))| {
-            build_dashboard_summary(bucket_id, bucket_name, &list)
-        })
+        .filter(|(_, (_, acc))| acc.total > 0)
+        .map(|(bucket_id, (bucket_name, acc))| acc.finish(bucket_id, bucket_name))
         .collect();
 
     sort_dashboard_summaries(&mut summaries, sort_by, order);
@@ -2573,23 +2725,23 @@ pub(crate) fn compute_dashboard_by_group_sync(
 }
 
 pub(crate) fn compute_dashboard_by_type_sync(
-    monitors: Vec<MonitorRecord>,
+    monitors: &[MonitorRecord],
     sort_by: DashboardSortField,
     order: SortOrder,
 ) -> Vec<DashboardGroupSummary> {
-    let mut buckets: HashMap<String, Vec<MonitorRecord>> = HashMap::new();
+    let mut buckets: HashMap<String, DashboardAcc> = HashMap::new();
     for m in monitors {
         let key = if m.monitor_type.trim().is_empty() {
             "UNKNOWN".to_string()
         } else {
             m.monitor_type.to_uppercase()
         };
-        buckets.entry(key).or_default().push(m);
+        buckets.entry(key).or_default().add(m);
     }
 
     let mut summaries: Vec<DashboardGroupSummary> = buckets
         .into_iter()
-        .map(|(ty, list)| build_dashboard_summary(ty.clone(), ty, &list))
+        .map(|(ty, acc)| acc.finish(ty.clone(), ty))
         .collect();
 
     sort_dashboard_summaries(&mut summaries, sort_by, order);
@@ -2633,58 +2785,61 @@ pub(crate) fn find_monitor<'a>(
         .ok_or_else(|| AppError::ResourceNotFound(format!("Monitor '{id_or_name}' not found")))
 }
 
-fn build_dashboard_summary(
-    bucket_id: String,
-    bucket_name: String,
-    monitors: &[MonitorRecord],
-) -> DashboardGroupSummary {
-    let total = monitors.len();
-    let mut up = 0usize;
-    let mut down = 0usize;
-    let mut trouble = 0usize;
-    let mut critical = 0usize;
-    let mut maintenance = 0usize;
+/// Running per-bucket health counters; `add` in monitor order keeps float sums identical
+/// to summing a materialized bucket list.
+#[derive(Default)]
+struct DashboardAcc {
+    total: usize,
+    up: usize,
+    down: usize,
+    trouble: usize,
+    critical: usize,
+    maintenance: usize,
+    rt_sum: f64,
+    rt_count: usize,
+}
 
-    let mut rt_sum = 0.0f64;
-    let mut rt_count = 0usize;
-
-    for m in monitors {
+impl DashboardAcc {
+    fn add(&mut self, m: &MonitorRecord) {
+        self.total += 1;
         match m.status {
-            MonitorStatus::Up => up += 1,
-            MonitorStatus::Down => down += 1,
-            MonitorStatus::Trouble => trouble += 1,
-            MonitorStatus::Critical => critical += 1,
-            MonitorStatus::Maintenance => maintenance += 1,
+            MonitorStatus::Up => self.up += 1,
+            MonitorStatus::Down => self.down += 1,
+            MonitorStatus::Trouble => self.trouble += 1,
+            MonitorStatus::Critical => self.critical += 1,
+            MonitorStatus::Maintenance => self.maintenance += 1,
             _ => {}
         }
         if let Some(rt) = m.response_time_ms {
-            rt_sum += rt;
-            rt_count += 1;
+            self.rt_sum += rt;
+            self.rt_count += 1;
         }
     }
 
-    let health_pct = if total == 0 {
-        0.0
-    } else {
-        (up as f64 / total as f64) * 100.0
-    };
-    let avg_response_time_ms = if rt_count == 0 {
-        None
-    } else {
-        Some(rt_sum / rt_count as f64)
-    };
+    fn finish(self, bucket_id: String, bucket_name: String) -> DashboardGroupSummary {
+        let health_pct = if self.total == 0 {
+            0.0
+        } else {
+            (self.up as f64 / self.total as f64) * 100.0
+        };
+        let avg_response_time_ms = if self.rt_count == 0 {
+            None
+        } else {
+            Some(self.rt_sum / self.rt_count as f64)
+        };
 
-    DashboardGroupSummary {
-        bucket_id,
-        bucket_name,
-        total,
-        up,
-        down,
-        trouble,
-        critical,
-        maintenance,
-        health_pct,
-        avg_response_time_ms,
+        DashboardGroupSummary {
+            bucket_id,
+            bucket_name,
+            total: self.total,
+            up: self.up,
+            down: self.down,
+            trouble: self.trouble,
+            critical: self.critical,
+            maintenance: self.maintenance,
+            health_pct,
+            avg_response_time_ms,
+        }
     }
 }
 

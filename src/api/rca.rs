@@ -377,10 +377,10 @@ impl Site24x7Service {
         let (monitors, cache_hit, fetched_at) =
             self.load_enriched_monitors_cached(force_refresh).await?;
 
-        let scoped_monitors: Vec<MonitorRecord> =
+        let scoped_monitors: &[MonitorRecord] =
             match monitor_id.map(str::trim).filter(|s| !s.is_empty()) {
-                Some(target) => vec![find_monitor(&monitors, target)?.clone()],
-                None => monitors.clone(),
+                Some(target) => std::slice::from_ref(find_monitor(&monitors, target)?),
+                None => &monitors,
             };
         let scope_label = match monitor_id.map(str::trim).filter(|s| !s.is_empty()) {
             Some(_) => scoped_monitors[0].monitor_id.clone(),
@@ -432,7 +432,7 @@ impl Site24x7Service {
                 None
             }
         };
-        let outages_fut = self.fetch_outages_batch(&scoped_monitors, days_clamped);
+        let outages_fut = self.fetch_outages_batch(scoped_monitors, days_clamped);
 
         let (
             (threshold_profiles, w1),
@@ -506,7 +506,7 @@ impl Site24x7Service {
             }
         }
 
-        for mon in &scoped_monitors {
+        for mon in scoped_monitors {
             let cfg = cfg_by_id.get(&mon.monitor_id);
             let tp_id = cfg.and_then(|c| {
                 extract_opt_str_from_extra(&c.extra, &["threshold_profile_id", "threshold_id"])
@@ -682,7 +682,7 @@ impl Site24x7Service {
         // Cross-reference outages vs Alert Logs
         let mut missed_alerts = Vec::new();
         if alert_logs_ok {
-            for mon in &scoped_monitors {
+            for mon in scoped_monitors {
                 if let Some(list) = outages_by_mon.get(&mon.monitor_id) {
                     for outage in list {
                         if !has_matching_alert_log(&mon.monitor_id, outage, &alert_logs) {
@@ -763,10 +763,10 @@ impl Site24x7Service {
         let (monitors, cache_hit, fetched_at) =
             self.load_enriched_monitors_cached(force_refresh).await?;
 
-        let scoped_monitors: Vec<MonitorRecord> =
+        let scoped_monitors: &[MonitorRecord] =
             match monitor_id.map(str::trim).filter(|s| !s.is_empty()) {
-                Some(target) => vec![find_monitor(&monitors, target)?.clone()],
-                None => monitors.clone(),
+                Some(target) => std::slice::from_ref(find_monitor(&monitors, target)?),
+                None => &monitors,
             };
         let scope_label = match monitor_id.map(str::trim).filter(|s| !s.is_empty()) {
             Some(_) => scoped_monitors[0].monitor_id.clone(),
@@ -792,7 +792,7 @@ impl Site24x7Service {
                 fetch_alert_logs(&client, &endpoints, days_clamped, single_target_id, &mut w).await;
             (v, w)
         };
-        let outages_fut = self.fetch_outages_batch(&scoped_monitors, days_clamped);
+        let outages_fut = self.fetch_outages_batch(scoped_monitors, days_clamped);
 
         let ((raw_windows, w1), ((alert_logs, alert_logs_ok), w2), (outages_by_mon, w3)) =
             tokio::join!(maint_fut, logs_fut, outages_fut);
@@ -911,7 +911,7 @@ impl Site24x7Service {
             BTreeMap::new();
         let mut broad_flagged: HashSet<String> = HashSet::new();
 
-        for mon in &scoped_monitors {
+        for mon in scoped_monitors {
             let Some(list) = outages_by_mon.get(&mon.monitor_id) else {
                 continue;
             };
