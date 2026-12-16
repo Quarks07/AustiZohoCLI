@@ -97,6 +97,34 @@ fn opt_json_object_schema(_gen: &mut SchemaGenerator) -> Schema {
     })
 }
 
+fn opt_catalog_domain_schema(_gen: &mut SchemaGenerator) -> Schema {
+    json_schema!({
+        "type": ["string", "null"],
+        "enum": [
+            "aiops",
+            "apm",
+            "applogs",
+            "billing",
+            "bu",
+            "cloud",
+            "core",
+            "crud",
+            "ipam",
+            "msp",
+            "ncm",
+            "netflow",
+            "network",
+            "org",
+            "pollers",
+            "reports",
+            "rum",
+            "security",
+            "servers",
+            "tickets"
+        ]
+    })
+}
+
 /// Deserializes `Option<String>` accepting `null` or empty/whitespace strings as `None`.
 pub fn deserialize_opt_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
 where
@@ -260,7 +288,7 @@ pub struct ListMonitorsParams {
     #[serde(default, deserialize_with = "deserialize_opt_string")]
     pub group: Option<String>,
 
-    /// Case-insensitive substring search across name, ID, target, or outage reason.
+    /// Tokenized case-insensitive search across monitor name, type, status, target, ID, or reason.
     #[serde(default, deserialize_with = "deserialize_opt_string")]
     pub search: Option<String>,
 
@@ -276,11 +304,15 @@ pub struct ListMonitorsParams {
     #[serde(default, deserialize_with = "deserialize_opt_bool")]
     pub desc: Option<bool>,
 
-    /// 1-indexed page number, default 1.
+    /// 1-indexed page number (optional legacy alias; `offset` takes precedence).
     #[serde(default, deserialize_with = "deserialize_opt_usize")]
     pub page: Option<usize>,
 
-    /// Items per page, default 25.
+    /// 0-indexed item offset for pagination (default 0).
+    #[serde(default, deserialize_with = "deserialize_opt_usize")]
+    pub offset: Option<usize>,
+
+    /// Items to return (default 20, max 100).
     #[serde(default, deserialize_with = "deserialize_opt_usize")]
     pub limit: Option<usize>,
 
@@ -818,11 +850,12 @@ where
 /// Parameters for `discover_site24x7_apis` (884-operation OpenAPI catalog).
 #[derive(Debug, Default, Clone, Deserialize, JsonSchema)]
 pub struct DiscoverSite24x7ApisParams {
-    /// Domain filter (core, aiops, reports, security, org, crud, servers, cloud, network, ncm, netflow, ipam, rum, apm, applogs, pollers, tickets, msp, bu, billing).
+    /// Optional domain slug filter; omit if unsure and search via `query`.
     #[serde(default, deserialize_with = "deserialize_opt_string")]
+    #[schemars(schema_with = "opt_catalog_domain_schema")]
     pub domain: Option<String>,
 
-    /// Keyword matched against id, path, summary, and domain.
+    /// Case-insensitive tokenized keyword(s) matched across id, path, summary, and domain.
     #[serde(default, deserialize_with = "deserialize_opt_string")]
     pub query: Option<String>,
 

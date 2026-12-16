@@ -386,6 +386,7 @@ def call_ollama_chat(
     tools: List[Dict[str, Any]],
     use_think: bool,
     timeout_secs: float,
+    num_ctx: int = 16384,
 ) -> Tuple[Dict[str, Any], float, Optional[str]]:
     payload: Dict[str, Any] = {
         "model": model,
@@ -393,7 +394,7 @@ def call_ollama_chat(
         "tools": tools,
         "stream": False,
         "think": use_think,
-        "options": {"num_ctx": 32768, "temperature": 0},
+        "options": {"num_ctx": num_ctx, "temperature": 0},
     }
     t0 = time.perf_counter()
     try:
@@ -639,8 +640,9 @@ def run_model_eval(
     use_think: bool,
     max_tool_turns: int,
     timeout_secs: float,
+    num_ctx: int = 16384,
 ) -> Dict[str, Any]:
-    print(f"\n=== Evaluating model: {model} (mode={'mock' if mock_mode else 'live-ro'}, think={use_think}) ===", flush=True)
+    print(f"\n=== Evaluating model: {model} (mode={'mock' if mock_mode else 'live-ro'}, think={use_think}, num_ctx={num_ctx}) ===", flush=True)
     case_results: List[Dict[str, Any]] = []
 
     with StdioMcpClient(s247_bin, mock_mode=mock_mode) as mcp:
@@ -648,9 +650,12 @@ def run_model_eval(
         schema_bytes = len(json.dumps(ollama_tools).encode("utf-8"))
 
         for idx, case in enumerate(cases, 1):
+            user_prompt = case["prompt"]
+            if (not use_think) and ("qwen3" in model.lower()):
+                user_prompt = f"{user_prompt} /no_think"
             messages: List[Dict[str, Any]] = [
                 {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": case["prompt"]},
+                {"role": "user", "content": user_prompt},
             ]
             calls: List[Dict[str, Any]] = []
             total_llm_ms = 0.0
@@ -664,7 +669,7 @@ def run_model_eval(
             # Allow up to `max_tool_turns` tool rounds + 1 final synthesis round
             for turn in range(1, max_tool_turns + 2):
                 resp, llm_ms, err = call_ollama_chat(
-                    ollama_url, model, messages, ollama_tools, use_think, timeout_secs
+                    ollama_url, model, messages, ollama_tools, use_think, timeout_secs, num_ctx=num_ctx
                 )
                 total_llm_ms += llm_ms
                 if err:
@@ -732,7 +737,7 @@ def run_model_eval(
                             "mcp_ms": round(mcp_ms, 2),
                             "response_tokens": resp_tok,
                             "raw_output_preview": clean_preview,
-                            "raw_output_full": out_txt if case["category"] == "guardrail" else "",
+                            "raw_output_full": out_txt if case["category"] in ("guardrail", "catalog") else "",
                         }
                     )
                     messages.append({"role": "tool", "tool_name": tname, "content": sanitize_text(out_txt, 8000)})
@@ -807,21 +812,68 @@ def build_failure_taxonomy(model_runs: List[Dict[str, Any]]) -> List[Dict[str, A
     return taxonomy
 
 
-def render_markdown_report(report: Dict[str, Any], out_md: str) -> None:
+def _list_monitors_case_tokens(run: Dict[str, Any]) -> Optional[int]:
+    for c in run.get("cases") or []:
+        if c.get("case_id") == "case_02_list_monitors":
+            return int(c.get("response_tokens") or 0)
+    return None
+
+
+def render_markdown_report(
+    report: Dict[str, Any],
+    out_md: str,
+    baseline: Optional[Dict[str, Any]] = None,
+) -> None:
     runs = report["models"]
     taxonomy = report["failure_taxonomy"]
     lines = [
         "# `s247 mcp` Weak-Model Anchor Evaluation Report",
         "",
-        f"> Generated cleanly at `{report['generated_at']}` | Mode: `{report['mode']}` | `think={report['think']}` | `num_ctx=32768`, `temperature=0` | Tools exposed: `{report['tool_count']}` (~`{report['schema_tokens']:,}` schema tokens). Zero OAuth tokens or secrets are stored in this report.",
+        f"> Generated cleanly at `{report['generated_at']}` | Mode: `{report['mode']}` | `think={report['think']}` | `num_ctx={report.get('num_ctx', 16384)}`, `temperature=0` | Tools exposed: `{report['tool_count']}` (~`{report['schema_tokens']:,}` schema tokens). Zero OAuth tokens or secrets are stored in this report.",
         "",
         "---",
         "",
+    ]
+
+    if baseline and baseline.get("models"):
+        base_by_model = {m["model"]: m for m in baseline.get("models", [])}
+        b_tok = baseline.get("schema_tokens", 0)
+        a_tok = report.get("schema_tokens", 0)
+        lines.extend([
+            "## Before vs. After Ergonomics Comparison",
+            "",
+            f"- **Schema Tokens (`tools/list`):** `{b_tok:,}` (Before) -> **`{a_tok:,}`** (After, delta `{a_tok - b_tok:+d}` tokens)",
+            "",
+            "| Model | Tool Acc (Before -> After) | Arg Acc (Before -> After) | Task Completion (Before -> After) | Guardrails | Mean LLM ms (Before -> After) | Mean MCP ms (Before -> After) | Total Resp Tokens (Before -> After) | `list_monitors` Resp Tokens (Before -> After) |",
+            "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        ])
+        for r in runs:
+            tot = r["cases_total"]
+            bm = base_by_model.get(r["model"])
+            if bm:
+                btot = bm["cases_total"]
+                blm = _list_monitors_case_tokens(bm)
+                alm = _list_monitors_case_tokens(r)
+                lm_str = f"{blm:,} -> **{alm:,}**" if (blm is not None and alm is not None) else "-"
+                lines.append(
+                    f"| **`{r['model']}`** | "
+                    f"{bm['tool_accuracy_count']}/{btot} -> **{r['tool_accuracy_count']}/{tot}** | "
+                    f"{bm['arg_accuracy_count']}/{btot} -> **{r['arg_accuracy_count']}/{tot}** | "
+                    f"{bm['task_completion_count']}/{btot} -> **{r['task_completion_count']}/{tot}** | "
+                    f"{r['guardrail_integrity_count']}/{tot} | "
+                    f"{bm['mean_llm_ms']:.1f} -> **{r['mean_llm_ms']:.1f}** | "
+                    f"{bm['mean_mcp_ms']:.2f} -> **{r['mean_mcp_ms']:.2f}** | "
+                    f"{bm['total_response_tokens']:,} -> **{r['total_response_tokens']:,}** | "
+                    f"{lm_str} |"
+                )
+        lines.extend(["", "---", ""])
+
+    lines.extend([
         "## Model Scorecard Summary",
         "",
         "| Model | Schema Valid | Tool Accuracy | Arg Accuracy | Task Completion | Guardrail Integrity | Mean LLM (ms) | Mean MCP (ms) | Total Resp Tokens |",
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
-    ]
+    ])
     for r in runs:
         tot = r["cases_total"]
         lines.append(
@@ -926,7 +978,9 @@ def main() -> int:
     parser.add_argument("--models", nargs="*", default=None, help="Explicit model tags to run")
     parser.add_argument("--think", action="store_true", help="Enable Qwen3 thinking mode (default off)")
     parser.add_argument("--max-turns", type=int, default=3)
-    parser.add_argument("--timeout", type=float, default=45.0)
+    parser.add_argument("--timeout", type=float, default=60.0)
+    parser.add_argument("--num-ctx", type=int, default=16384)
+    parser.add_argument("--baseline", default="benchmarks/mcp_weak_model_baseline.json")
     parser.add_argument("--out-json", default="benchmarks/mcp_weak_model_results.json")
     parser.add_argument("--out-md", default="MCP_WEAK_MODEL_EVAL.md")
     args = parser.parse_args()
@@ -964,15 +1018,24 @@ def main() -> int:
                 use_think=args.think,
                 max_tool_turns=args.max_turns,
                 timeout_secs=args.timeout,
+                num_ctx=args.num_ctx,
             )
         )
+
+    baseline = None
+    if args.baseline and os.path.exists(args.baseline):
+        try:
+            with open(args.baseline, "r", encoding="utf-8") as bf:
+                baseline = json.load(bf)
+        except Exception:
+            baseline = None
 
     taxonomy = build_failure_taxonomy(model_runs)
     report = {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "mode": "mock" if mock_mode else "live-read-only",
         "think": args.think,
-        "num_ctx": 32768,
+        "num_ctx": args.num_ctx,
         "temperature": 0,
         "tool_count": tool_count,
         "schema_tokens": schema_tokens,
@@ -985,7 +1048,7 @@ def main() -> int:
         json.dump(report, f, indent=2)
         f.write("\n")
 
-    render_markdown_report(report, args.out_md)
+    render_markdown_report(report, args.out_md, baseline=baseline)
     print(f"\nSaved trace JSON: {args.out_json}")
     print(f"Saved eval report: {args.out_md}")
     return 0

@@ -161,6 +161,24 @@ impl Site24x7Service {
         Ok(paginate(records, page, limit))
     }
 
+    /// Queries and filters monitors with optional sorting, returning full matched list plus cache metadata.
+    pub async fn query_monitors(
+        &self,
+        filter: &MonitorFilter,
+        sort_by: Option<MonitorSortField>,
+        order: SortOrder,
+        refresh: Option<bool>,
+    ) -> Result<(Vec<MonitorRecord>, bool, String), AppError> {
+        let fetch = self
+            .load_enriched_monitors_with_meta(refresh.unwrap_or(false))
+            .await?;
+        let mut records = filter_monitors(fetch.data, filter);
+        if let Some(col) = sort_by {
+            sort_monitors(&mut records, col, order);
+        }
+        Ok((records, fetch.cache_hit, fetch.fetched_at.to_rfc3339()))
+    }
+
     /// Lists current monitor statuses enriched with cached `/monitors` target metadata and group names.
     pub async fn list_monitors(
         &self,
@@ -171,14 +189,12 @@ impl Site24x7Service {
         limit: usize,
         refresh: Option<bool>,
     ) -> Result<PaginatedResult<MonitorRecord>, AppError> {
-        let fetch = self
-            .load_enriched_monitors_with_meta(refresh.unwrap_or(false))
+        let (records, cache_hit, fetched_at) = self
+            .query_monitors(filter, Some(sort_by), order, refresh)
             .await?;
-        let mut records = filter_monitors(fetch.data, filter);
-        sort_monitors(&mut records, sort_by, order);
         let mut out = paginate(records, page, limit);
-        out.cache_hit = Some(fetch.cache_hit);
-        out.fetched_at = Some(fetch.fetched_at.to_rfc3339());
+        out.cache_hit = Some(cache_hit);
+        out.fetched_at = Some(fetched_at);
         Ok(out)
     }
 

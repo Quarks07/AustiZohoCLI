@@ -5,6 +5,7 @@ use std::sync::OnceLock;
 use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
 
+use crate::api::query::{SearchScore, score_tokenized_match, tokenize_search_query};
 use crate::error::AppError;
 
 static COMPRESSED_CATALOG: &[u8] = include_bytes!("../../assets/api_catalog.json.gz");
@@ -104,7 +105,15 @@ pub fn find_operation(
     None
 }
 
-/// Filters catalog operations by domain, HTTP method, read/write mode, and search keyword.
+/// Returns sorted list of valid domain slugs in the embedded catalog.
+pub fn valid_domain_slugs() -> Vec<&'static str> {
+    catalog().domains.keys().map(String::as_str).collect()
+}
+
+/// Filters catalog operations by domain, HTTP method, read/write mode, and tokenized search query.
+///
+/// When `query` is provided, results are ranked with exact-phrase matches first followed by
+/// descending matched-token counts.
 pub fn filter_operations(
     domain: Option<&str>,
     method: Option<&str>,
@@ -120,43 +129,54 @@ pub fn filter_operations(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_ascii_uppercase);
-    let kw_norm = query
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_ascii_lowercase);
+    let parsed_query = query.and_then(tokenize_search_query);
 
-    catalog()
+    let mut matched: Vec<(SearchScore, &'static CatalogOperation)> = catalog()
         .operations
         .iter()
-        .filter(|op| {
+        .filter_map(|op| {
             if let Some(ref d) = dom_norm
                 && op.domain.to_ascii_lowercase() != *d
             {
-                return false;
+                return None;
             }
             if let Some(ref m) = method_norm
                 && op.method.to_ascii_uppercase() != *m
             {
-                return false;
+                return None;
             }
             if writes_only && !op.is_write {
-                return false;
+                return None;
             }
             if reads_only && op.is_write {
-                return false;
+                return None;
             }
-            if let Some(ref kw) = kw_norm {
-                let matches = op.id.to_ascii_lowercase().contains(kw)
-                    || op.path.to_ascii_lowercase().contains(kw)
-                    || op.summary.to_ascii_lowercase().contains(kw)
-                    || op.domain.to_ascii_lowercase().contains(kw);
-                if !matches {
-                    return false;
+            let score = if let Some((ref raw_q, ref tokens)) = parsed_query {
+                let id_lc = op.id.to_ascii_lowercase();
+                let path_lc = op.path.to_ascii_lowercase();
+                let summary_lc = op.summary.to_ascii_lowercase();
+                let domain_lc = op.domain.to_ascii_lowercase();
+                let score = score_tokenized_match(
+                    &[&id_lc, &path_lc, &domain_lc, &summary_lc],
+                    3,
+                    raw_q,
+                    tokens,
+                );
+                if !score.0 && score.3 == 0 {
+                    return None;
                 }
-            }
-            true
+                score
+            } else {
+                (false, 0, 0, 0)
+            };
+            Some((score, op))
         })
-        .collect()
+        .collect();
+
+    if parsed_query.is_some() {
+        matched.sort_by_key(|a| std::cmp::Reverse(a.0));
+    }
+    matched.into_iter().map(|(_, op)| op).collect()
 }
 
 /// Returns the primary read-only `GET` list operation for shortcut domain commands.
@@ -325,5 +345,30 @@ mod tests {
         }
         let rendered = render_request_path(op, &pp, &qp).expect("render with params");
         assert!(rendered.contains("12345"));
+    }
+
+    #[test]
+    fn tokenized_catalog_search_handles_multiword_and_boolean_queries() {
+        let m1 = filter_operations(
+            None,
+            None,
+            false,
+            false,
+            Some("maintenance windows on-call schedules"),
+        );
+        assert!(
+            m1.iter().any(|op| op.id == "org.on_call_schedules.list"),
+            "expected org.on_call_schedules.list in top matches"
+        );
+        assert!(
+            m1.iter().any(|op| op.id == "aiops.maintenance.list"),
+            "expected aiops.maintenance.list in matches"
+        );
+
+        let m2 = filter_operations(None, None, false, false, Some("maintenance or on-call"));
+        assert!(m2.iter().any(|op| op.id == "aiops.maintenance.list"));
+        assert!(m2.iter().any(|op| op.id == "org.on_call_schedules.list"));
+
+        assert_eq!(valid_domain_slugs().len(), 20);
     }
 }

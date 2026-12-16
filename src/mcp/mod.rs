@@ -687,4 +687,237 @@ mod tests {
             "expected 's247 auth login' instruction, got: {msg}"
         );
     }
+
+    #[tokio::test]
+    async fn mcp_discover_schema_enum_tokenized_search_and_invalid_domain_hint() {
+        let server = mock_mcp_server();
+
+        // Check tools/list JSON schema enum on discover_site24x7_apis.domain
+        let tools = server.tool_router.list_all();
+        let disc_tool = tools
+            .iter()
+            .find(|t| t.name == "discover_site24x7_apis")
+            .expect("discover_site24x7_apis tool present");
+        let props = disc_tool
+            .input_schema
+            .get("properties")
+            .and_then(|v| v.as_object())
+            .expect("properties object");
+        let enum_vals = props
+            .get("domain")
+            .and_then(|v| v.get("enum"))
+            .and_then(|v| v.as_array())
+            .expect("domain enum array");
+        assert_eq!(enum_vals.len(), 20);
+        assert!(enum_vals.iter().any(|v| v == "aiops"));
+        assert!(enum_vals.iter().any(|v| v == "org"));
+
+        // Multi-word / boolean queries resolve real maintenance & on_call operations
+        for q in [
+            "maintenance windows on-call schedules",
+            "maintenance or on-call",
+        ] {
+            let res = server
+                .discover_site24x7_apis(Parameters(DiscoverSite24x7ApisParams {
+                    query: Some(q.to_string()),
+                    ..Default::default()
+                }))
+                .await
+                .expect("discover query rpc ok");
+            let val: serde_json::Value =
+                serde_json::from_str(&extract_text(&res)).expect("valid json");
+            assert!(
+                val["returned"].as_u64().unwrap_or(0) > 0,
+                "expected matches for '{q}', got {val}"
+            );
+            let ids: Vec<&str> = val["operations"]
+                .as_array()
+                .expect("operations")
+                .iter()
+                .filter_map(|o| o["id"].as_str())
+                .collect();
+            assert!(
+                ids.iter().any(|id| id.contains("on_call_schedules"))
+                    && ids.iter().any(|id| id.contains("maintenance")),
+                "expected maintenance and on_call_schedules for '{q}', got {ids:?}"
+            );
+        }
+
+        // Invalid domain returns returned=0 + actionable hint listing valid slugs
+        let bad = server
+            .discover_site24x7_apis(Parameters(DiscoverSite24x7ApisParams {
+                domain: Some("maintenance".to_string()),
+                ..Default::default()
+            }))
+            .await
+            .expect("discover invalid domain rpc ok");
+        let bad_val: serde_json::Value =
+            serde_json::from_str(&extract_text(&bad)).expect("valid json");
+        assert_eq!(bad_val["returned"], 0);
+        let hint = bad_val["hint"].as_str().expect("hint present");
+        assert!(hint.contains("Unknown domain 'maintenance'"));
+        assert!(hint.contains("aiops"));
+        assert!(hint.contains("org"));
+    }
+
+    #[tokio::test]
+    async fn mcp_list_monitors_default_limit_20_pagination_and_tokenized_search() {
+        use axum::{Json, Router, routing::get};
+        use chrono::{Duration, Utc};
+        use tokio::net::TcpListener;
+
+        use crate::config::DataCenter;
+
+        struct StaticTestStore(TokenBundle);
+        impl TokenStore for StaticTestStore {
+            fn load(&self) -> Result<Option<TokenBundle>, AppError> {
+                Ok(Some(self.0.clone()))
+            }
+            fn save(&self, _bundle: &TokenBundle) -> Result<(), AppError> {
+                Ok(())
+            }
+            fn delete(&self) -> Result<(), AppError> {
+                Ok(())
+            }
+            fn backend_description(&self) -> String {
+                "static-test".to_string()
+            }
+        }
+
+        let mut raw_status_monitors = Vec::new();
+        let mut raw_cfg_monitors = Vec::new();
+        for i in 1..=25usize {
+            let id = format!("7701200000000{i:04}");
+            let (name, mtype, status, target) = if i == 15 {
+                (
+                    "SSL - quotes.joanathan.in".to_string(),
+                    "SSL_CERT",
+                    2,
+                    "quotes.joanathan.in",
+                )
+            } else {
+                (format!("Monitor-{i:02}"), "URL", 1, "https://example.com")
+            };
+            raw_status_monitors.push(serde_json::json!({
+                "monitor_id": id,
+                "name": name,
+                "monitor_type": mtype,
+                "status": status,
+                "attribute_value": 100.0 + i as f64,
+                "last_polled_time": "2026-12-16T10:00:00+0530",
+                "duration": "1 Hrs",
+                "group_ids": ["grp-1"],
+            }));
+            raw_cfg_monitors.push(serde_json::json!({
+                "monitor_id": id,
+                "display_name": name,
+                "type": mtype,
+                "website": target,
+                "monitor_groups": ["grp-1"],
+            }));
+        }
+
+        let status_body = serde_json::json!({
+            "code": 0,
+            "message": "success",
+            "data": { "monitors": raw_status_monitors }
+        });
+        let cfg_body = serde_json::json!({
+            "code": 0,
+            "message": "success",
+            "data": raw_cfg_monitors
+        });
+        let grp_body = serde_json::json!({
+            "code": 0,
+            "message": "success",
+            "data": [{ "group_id": "grp-1", "display_name": "Prod" }]
+        });
+
+        let app = Router::new()
+            .route(
+                "/api/current_status",
+                get({
+                    let b = status_body.clone();
+                    move || async move { Json(b) }
+                }),
+            )
+            .route(
+                "/api/monitors",
+                get({
+                    let b = cfg_body.clone();
+                    move || async move { Json(b) }
+                }),
+            )
+            .route(
+                "/api/monitor_groups",
+                get({
+                    let b = grp_body.clone();
+                    move || async move { Json(b) }
+                }),
+            );
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind ephemeral port");
+        let addr = listener.local_addr().expect("local addr");
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.expect("serve test api");
+        });
+
+        let store = StaticTestStore(TokenBundle {
+            access_token: "test-token".to_string(),
+            refresh_token: "test-refresh".to_string(),
+            expires_at: Utc::now() + Duration::seconds(3600),
+            dc: DataCenter::In,
+            scopes: vec!["Site24x7.Admin.Read".to_string()],
+        });
+        let auth =
+            Arc::new(AuthManager::with_store(AppConfig::default(), Box::new(store)).expect("auth"));
+        let client =
+            Site24x7Client::live_with_cache_path(auth, format!("http://{addr}/api"), false, None)
+                .expect("client");
+        let server = Site24x7McpServer::new(Arc::new(Site24x7Service::new(client)));
+
+        // Default list_monitors -> limit=20, truncated=true, next_offset=20, compact entries
+        let p1 = server
+            .list_monitors(Parameters(ListMonitorsParams::default()))
+            .await
+            .expect("default list_monitors");
+        let v1: serde_json::Value = serde_json::from_str(&extract_text(&p1)).expect("json p1");
+        assert_eq!(v1["total_count"], 25);
+        assert_eq!(v1["total_items"], 25);
+        assert_eq!(v1["returned"], 20);
+        assert_eq!(v1["offset"], 0);
+        assert_eq!(v1["truncated"], true);
+        assert_eq!(v1["next_offset"], 20);
+        assert!(v1["hint"].as_str().unwrap_or("").contains("offset=20"));
+        assert!(v1["items"][0].get("group_ids").is_none());
+        assert!(v1["items"][0].get("last_polled").is_none());
+
+        // Offset pagination second page -> remaining 5 items, truncated=false
+        let p2 = server
+            .list_monitors(Parameters(ListMonitorsParams {
+                offset: Some(20),
+                ..Default::default()
+            }))
+            .await
+            .expect("offset 20");
+        let v2: serde_json::Value = serde_json::from_str(&extract_text(&p2)).expect("json p2");
+        assert_eq!(v2["returned"], 5);
+        assert_eq!(v2["offset"], 20);
+        assert_eq!(v2["truncated"], false);
+        assert!(v2.get("next_offset").is_none());
+
+        // Tokenized boolean search "SSL or quotes" matches SSL - quotes.joanathan.in
+        let srch = server
+            .list_monitors(Parameters(ListMonitorsParams {
+                search: Some("SSL or quotes".to_string()),
+                ..Default::default()
+            }))
+            .await
+            .expect("search ssl or quotes");
+        let vs: serde_json::Value = serde_json::from_str(&extract_text(&srch)).expect("json srch");
+        assert_eq!(vs["total_count"], 1);
+        assert_eq!(vs["items"][0]["name"], "SSL - quotes.joanathan.in");
+    }
 }

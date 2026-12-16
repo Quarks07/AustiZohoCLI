@@ -112,6 +112,118 @@ impl FromStr for MonitorSortField {
     }
 }
 
+const SEARCH_STOPWORDS: &[&str] = &[
+    "or",
+    "and",
+    "the",
+    "for",
+    "in",
+    "of",
+    "with",
+    "api",
+    "endpoint",
+    "endpoints",
+    "on",
+    "to",
+    "by",
+    "at",
+    "is",
+    "as",
+    "an",
+    "a",
+];
+
+/// Splits a free-text search query into lowercased, deduplicated keywords after stripping stopwords.
+pub(crate) fn tokenize_search_query(raw: &str) -> Option<(String, Vec<String>)> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut tokens = Vec::new();
+    for part in trimmed.split(|c: char| !c.is_ascii_alphanumeric()) {
+        if part.is_empty() || SEARCH_STOPWORDS.contains(&part) {
+            continue;
+        }
+        if !tokens.iter().any(|existing: &String| existing == part) {
+            tokens.push(part.to_string());
+        }
+    }
+    if tokens.is_empty() {
+        for part in trimmed.split(|c: char| !c.is_ascii_alphanumeric()) {
+            if !part.is_empty() && !tokens.iter().any(|existing: &String| existing == part) {
+                tokens.push(part.to_string());
+            }
+        }
+    }
+    if tokens.is_empty() {
+        tokens.push(trimmed.clone());
+    }
+    Some((trimmed, tokens))
+}
+
+fn slice_matches_exact<'a>(slice: &[&'a str], tok: &str, cache: &mut Option<Vec<&'a str>>) -> bool {
+    if tok.len() <= 2 {
+        let ws = cache.get_or_insert_with(|| {
+            slice
+                .iter()
+                .flat_map(|h| h.split(|c: char| !c.is_ascii_alphanumeric()))
+                .filter(|w| !w.is_empty())
+                .collect()
+        });
+        ws.contains(&tok)
+    } else {
+        slice.iter().any(|h| h.contains(tok))
+    }
+}
+
+fn slice_matches_stemmed(slice: &[&str], tok: &str) -> bool {
+    if tok.len() >= 5 && tok.ends_with('s') {
+        let singular = &tok[..tok.len() - 1];
+        slice.iter().any(|h| h.contains(singular))
+    } else {
+        false
+    }
+}
+
+pub(crate) type SearchScore = (bool, usize, usize, usize);
+
+/// Scores how well lowercased haystacks match `(raw_query, tokens)`.
+/// `primary_count` marks how many leading entries in `haystacks` are primary identifiers/paths/names.
+/// Returns `(exact_phrase, exact_token_hits, primary_field_hits, total_token_hits)`.
+pub(crate) fn score_tokenized_match(
+    haystacks: &[&str],
+    primary_count: usize,
+    raw_query: &str,
+    tokens: &[String],
+) -> SearchScore {
+    let exact = haystacks.iter().any(|h| h.contains(raw_query));
+    let mut all_words: Option<Vec<&str>> = None;
+    let mut primary_words: Option<Vec<&str>> = None;
+    let primary = &haystacks[..primary_count.min(haystacks.len())];
+    let mut exact_tok_hits = 0usize;
+    let mut primary_hits = 0usize;
+    let mut total_hits = 0usize;
+
+    for tok in tokens {
+        let pri_exact = slice_matches_exact(primary, tok, &mut primary_words);
+        let any_exact = pri_exact || slice_matches_exact(haystacks, tok, &mut all_words);
+        let pri_stem = !pri_exact && slice_matches_stemmed(primary, tok);
+        let any_stem = !any_exact && (pri_stem || slice_matches_stemmed(haystacks, tok));
+
+        if any_exact {
+            exact_tok_hits += 1;
+        }
+        if pri_exact || pri_stem {
+            primary_hits += 1;
+        }
+        if any_exact || any_stem {
+            total_hits += 1;
+        }
+    }
+
+    (exact, exact_tok_hits, primary_hits, total_hits)
+}
+
 pub fn filter_monitors(items: Vec<MonitorRecord>, filter: &MonitorFilter) -> Vec<MonitorRecord> {
     let type_filter = filter
         .monitor_type
@@ -125,26 +237,21 @@ pub fn filter_monitors(items: Vec<MonitorRecord>, filter: &MonitorFilter) -> Vec
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_ascii_lowercase);
-    let search_filter = filter
-        .search
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_ascii_lowercase);
+    let search_query = filter.search.as_deref().and_then(tokenize_search_query);
 
-    items
+    let mut matched: Vec<(SearchScore, MonitorRecord)> = items
         .into_iter()
-        .filter(|m| {
+        .filter_map(|m| {
             if filter.only_issues && !m.status.is_issue() {
-                return false;
+                return None;
             }
             if !filter.statuses.is_empty() && !filter.statuses.contains(&m.status) {
-                return false;
+                return None;
             }
             if let Some(ref ty) = type_filter
                 && m.monitor_type.to_ascii_lowercase() != *ty
             {
-                return false;
+                return None;
             }
             if let Some(ref grp) = group_filter {
                 let id_match = m.group_ids.iter().any(|g| g.to_ascii_lowercase() == *grp);
@@ -153,27 +260,43 @@ pub fn filter_monitors(items: Vec<MonitorRecord>, filter: &MonitorFilter) -> Vec
                     .iter()
                     .any(|g| g.to_ascii_lowercase().contains(grp));
                 if !id_match && !name_match {
-                    return false;
+                    return None;
                 }
             }
-            if let Some(ref q) = search_filter {
-                let name_match = m.name.to_ascii_lowercase().contains(q);
-                let id_match = m.monitor_id.to_ascii_lowercase().contains(q);
-                let target_match = m
-                    .target
-                    .as_deref()
-                    .is_some_and(|t| t.to_ascii_lowercase().contains(q));
-                let reason_match = m
+            let score = if let Some((ref raw_q, ref tokens)) = search_query {
+                let name_lc = m.name.to_ascii_lowercase();
+                let id_lc = m.monitor_id.to_ascii_lowercase();
+                let type_lc = m.monitor_type.to_ascii_lowercase();
+                let target_lc = m.target.as_deref().unwrap_or_default().to_ascii_lowercase();
+                let status_lc = m.status.label().to_ascii_lowercase();
+                let reason_lc = m
                     .outage_reason
                     .as_deref()
-                    .is_some_and(|r| r.to_ascii_lowercase().contains(q));
-                if !name_match && !id_match && !target_match && !reason_match {
-                    return false;
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                let score = score_tokenized_match(
+                    &[
+                        &name_lc, &id_lc, &type_lc, &target_lc, &status_lc, &reason_lc,
+                    ],
+                    4,
+                    raw_q,
+                    tokens,
+                );
+                if !score.0 && score.3 == 0 {
+                    return None;
                 }
-            }
-            true
+                score
+            } else {
+                (false, 0, 0, 0)
+            };
+            Some((score, m))
         })
-        .collect()
+        .collect();
+
+    if search_query.is_some() {
+        matched.sort_by_key(|a| std::cmp::Reverse(a.0));
+    }
+    matched.into_iter().map(|(_, m)| m).collect()
 }
 
 pub fn sort_monitors(items: &mut [MonitorRecord], sort_by: MonitorSortField, order: SortOrder) {
@@ -550,5 +673,58 @@ mod tests {
         );
         assert_eq!(parse_duration_str_secs("45m"), 2700);
         assert_eq!(parse_duration_str_secs("12s"), 12);
+    }
+
+    #[test]
+    fn filter_monitors_tokenized_search_ranks_best_matches_first() {
+        let mk = |id: &str, name: &str, mtype: &str, status: MonitorStatus, target: &str| {
+            MonitorRecord {
+                monitor_id: id.to_string(),
+                name: name.to_string(),
+                monitor_type: mtype.to_string(),
+                status,
+                status_code: status.code(),
+                response_time_ms: Some(42.0),
+                last_polled: None,
+                duration: None,
+                group_ids: vec![],
+                group_names: vec![],
+                outage_reason: None,
+                target: Some(target.to_string()),
+            }
+        };
+        let items = vec![
+            mk(
+                "1",
+                "HomePage - alienbuster",
+                "HOMEPAGE",
+                MonitorStatus::Up,
+                "https://alienbuster.example",
+            ),
+            mk(
+                "2",
+                "HomePage - quotes.joanathan.in",
+                "HOMEPAGE",
+                MonitorStatus::Up,
+                "https://quotes.joanathan.in",
+            ),
+            mk(
+                "3",
+                "SSL - quotes.joanathan.in",
+                "SSL_CERT",
+                MonitorStatus::Trouble,
+                "quotes.joanathan.in",
+            ),
+        ];
+        let matched = filter_monitors(
+            items,
+            &MonitorFilter {
+                search: Some("SSL or quotes".to_string()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(matched.len(), 2);
+        assert_eq!(matched[0].monitor_id, "3");
+        assert_eq!(matched[1].monitor_id, "2");
     }
 }

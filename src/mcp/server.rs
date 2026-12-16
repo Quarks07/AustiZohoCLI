@@ -16,9 +16,9 @@ use serde::Serialize;
 use crate::api::phase1_endpoints::parse_period_or_default;
 use crate::api::{
     AvailabilitySortField, DashboardSortField, EventFilter, EventSortField, MonitorFilter,
-    MonitorSortField, MonitorStatus, ReportPeriod, Site24x7Service, SortOrder,
+    MonitorRecord, MonitorSortField, MonitorStatus, ReportPeriod, Site24x7Service, SortOrder,
 };
-use crate::catalog::{catalog, filter_operations, find_operation};
+use crate::catalog::{catalog, filter_operations, find_operation, valid_domain_slugs};
 use crate::error::AppError;
 
 use super::params::{
@@ -45,7 +45,7 @@ one-shot full-monitor RCA, `get_triage_snapshot` for NOC triage, use `preview_it
 #[derive(Clone)]
 pub struct Site24x7McpServer {
     service: Arc<Site24x7Service>,
-    tool_router: ToolRouter<Self>,
+    pub(crate) tool_router: ToolRouter<Self>,
     prompt_router: PromptRouter<Self>,
 }
 
@@ -133,7 +133,7 @@ const TOOL_MODULES: &[(&str, &str)] = &[
 impl Site24x7McpServer {
     #[tool(
         name = "list_monitors",
-        description = "List Site24x7 monitors with live operational status, response times, and optional filtering, sorting, and pagination.",
+        description = "List Site24x7 monitors with compact status entries (default limit 20, max 100; filter via search/statuses/monitor_type/group/only_issues or paginate via offset).",
         annotations(read_only_hint = true, destructive_hint = false)
     )]
     pub async fn list_monitors(
@@ -151,6 +151,10 @@ impl Site24x7McpServer {
                 }
             }
 
+            let has_search = params
+                .search
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty());
             let filter = MonitorFilter {
                 statuses,
                 monitor_type: params.monitor_type,
@@ -158,17 +162,65 @@ impl Site24x7McpServer {
                 search: params.search,
                 only_issues: params.only_issues.unwrap_or(false),
             };
-            let sort_by = match params.sort_by.as_deref() {
-                Some(col) => MonitorSortField::from_str(col)?,
-                None => MonitorSortField::Status,
-            };
             let order = SortOrder::from_desc_flag(params.desc.unwrap_or(false));
-            let page = params.page.unwrap_or(1);
-            let limit = params.limit.unwrap_or(25);
+            let sort_by = match params.sort_by.as_deref() {
+                Some(col) => Some(MonitorSortField::from_str(col)?),
+                None if has_search && order == SortOrder::Asc => None,
+                None => Some(MonitorSortField::Status),
+            };
 
-            self.service
-                .list_monitors(&filter, sort_by, order, page, limit, params.refresh)
-                .await
+            let limit = params.limit.unwrap_or(20).clamp(1, 100);
+            let offset = params.offset.unwrap_or_else(|| {
+                params
+                    .page
+                    .unwrap_or(1)
+                    .saturating_sub(1)
+                    .saturating_mul(limit)
+            });
+
+            let (all_records, cache_hit, fetched_at) = self
+                .service
+                .query_monitors(&filter, sort_by, order, params.refresh)
+                .await?;
+            let total_count = all_records.len();
+            let items: Vec<MonitorRecord> = all_records
+                .into_iter()
+                .skip(offset)
+                .take(limit)
+                .map(slim_monitor_record)
+                .collect();
+            let returned = items.len();
+            let next = offset.saturating_add(returned);
+            let truncated = next < total_count;
+            let next_offset = truncated.then_some(next);
+            let hint = truncated.then(|| {
+                format!(
+                    "Showing {returned} of {total_count} monitors (offset={offset}). Filter with search/statuses/monitor_type/only_issues or pass offset={next} for the next page."
+                )
+            });
+
+            let page = params.page.unwrap_or_else(|| (offset / limit) + 1);
+            let total_pages = if total_count == 0 {
+                0
+            } else {
+                total_count.div_ceil(limit)
+            };
+
+            Ok(McpListMonitorsResponse {
+                items,
+                total_count,
+                returned,
+                offset,
+                truncated,
+                next_offset,
+                hint,
+                page,
+                limit,
+                total_items: total_count,
+                total_pages,
+                cache_hit: Some(cache_hit),
+                fetched_at: Some(fetched_at),
+            })
         }
         .await;
 
@@ -340,7 +392,7 @@ impl Site24x7McpServer {
 
     #[tool(
         name = "get_performance_report",
-        description = "Fetch min, average, max, and latest performance metrics (e.g. response_time, CPU, memory) for a monitor or monitor group.",
+        description = "Fetch min, average, max, and latest live metrics (response_time, CPU, memory) for a specific Site24x7 monitor ID or group ID. Only for live monitor telemetry—never use for offline SLA math or SRE definitions.",
         annotations(read_only_hint = true, destructive_hint = false)
     )]
     pub async fn get_performance_report(
@@ -427,7 +479,7 @@ impl Site24x7McpServer {
 
     #[tool(
         name = "get_triage_snapshot",
-        description = "One-shot NOC triage snapshot: concurrently fetches dashboard KPIs (with p50/p95/p99 latency percentiles and outliers), failing monitors, slowest monitors, and latest events while hitting /current_status at most once.",
+        description = "DEFAULT ENTRYPOINT for live Site24x7 account health, outages, down/trouble overview, and NOC triage. Concurrently returns KPIs (p50/p95/p99 latency), failing monitors, slowest monitors, and latest events in 1 call.",
         annotations(read_only_hint = true, destructive_hint = false)
     )]
     pub async fn get_triage_snapshot(
@@ -777,7 +829,7 @@ impl Site24x7McpServer {
 
     #[tool(
         name = "discover_site24x7_apis",
-        description = "Search or inspect all 884 Site24x7 OpenAPI operations across 20 domains (Servers, Cloud, Network, NCM, NetFlow, IPAM, RUM, APM, AppLogs, Pollers, Tickets, MSP, BU, Core, Reports).",
+        description = "Search or inspect all 884 Site24x7 OpenAPI operations across 20 domain slugs using tokenized keywords (`query`) or `operation_id`.",
         annotations(read_only_hint = true, destructive_hint = false)
     )]
     pub async fn discover_site24x7_apis(
@@ -800,8 +852,18 @@ impl Site24x7McpServer {
                 ))),
             }
         } else {
+            let trimmed_domain = params
+                .domain
+                .as_deref()
+                .map(str::trim)
+                .filter(|d| !d.is_empty());
+            let valid_domains = valid_domain_slugs();
+            let invalid_domain = trimmed_domain
+                .filter(|d| !catalog().domains.contains_key(&d.to_ascii_lowercase()))
+                .map(str::to_string);
+
             let matches = filter_operations(
-                params.domain.as_deref(),
+                trimmed_domain,
                 params.method.as_deref(),
                 false,
                 false,
@@ -824,13 +886,26 @@ impl Site24x7McpServer {
                     })
                 })
                 .collect();
-            Ok(serde_json::json!({
+
+            let mut body = serde_json::json!({
                 "total_catalog_operations": catalog().total_operations,
                 "domains": &catalog().domains,
                 "total_matches": total_matches,
                 "returned": ops.len(),
                 "operations": ops,
-            }))
+            });
+            if let Some(bad_dom) = invalid_domain {
+                body["hint"] = serde_json::json!(format!(
+                    "Unknown domain '{bad_dom}'. Valid domain slugs: {}. Retry without `domain` or pick a valid slug above with a short keyword `query` (e.g. 'maintenance' or 'schedule').",
+                    valid_domains.join(", ")
+                ));
+            } else if total_matches == 0 {
+                body["hint"] = serde_json::json!(format!(
+                    "No operations matched. Try omitting `domain` or using shorter keyword(s) in `query` (e.g. 'maintenance', 'schedule', 'monitor'). Valid domain slugs: {}.",
+                    valid_domains.join(", ")
+                ));
+            }
+            Ok(body)
         };
         Ok(to_tool_result(res))
     }
@@ -919,6 +994,36 @@ fn to_tool_result<T: Serialize>(result: Result<T, AppError>) -> CallToolResult {
         },
         Err(err) => app_error_result(&err),
     }
+}
+
+#[derive(Serialize)]
+struct McpListMonitorsResponse {
+    items: Vec<MonitorRecord>,
+    total_count: usize,
+    returned: usize,
+    offset: usize,
+    truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_offset: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hint: Option<String>,
+    page: usize,
+    limit: usize,
+    total_items: usize,
+    total_pages: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cache_hit: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fetched_at: Option<String>,
+}
+
+fn slim_monitor_record(mut record: MonitorRecord) -> MonitorRecord {
+    record.last_polled = None;
+    record.duration = None;
+    record.group_ids.clear();
+    record.group_names.clear();
+    record.target = None;
+    record
 }
 
 fn app_error_result(err: &AppError) -> CallToolResult {
