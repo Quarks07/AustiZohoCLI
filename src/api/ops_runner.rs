@@ -121,7 +121,7 @@ impl Site24x7Service {
         }
 
         if self.client().is_mock() {
-            return Ok(self.simulate_mock_catalog_call(op, &rendered_path, body, zaaid_clean));
+            return Ok(self.simulate_mock_catalog_call(op, rendered_path, body, zaaid_clean));
         }
 
         let mut extra_headers: Vec<(&str, &str)> = Vec::new();
@@ -292,21 +292,24 @@ impl Site24x7Service {
     fn simulate_mock_catalog_call(
         &self,
         op: &CatalogOperation,
-        rendered_path: &str,
+        rendered_path: String,
         body: Option<&Value>,
         zaaid: Option<String>,
     ) -> CatalogRunResult {
         // First check if mock_data has an existing fixture for this GET path
         if op.method == "GET"
-            && let Ok(raw_json) = crate::api::mock_data::response_for_path(rendered_path)
+            && let Ok(raw_json) = crate::api::mock_data::response_for_path(&rendered_path)
             && let Ok(parsed) = serde_json::from_str::<Value>(raw_json)
         {
-            let unwrapped = parsed.get("data").cloned().unwrap_or(parsed);
+            let unwrapped = match parsed {
+                Value::Object(mut map) => map.remove("data").unwrap_or(Value::Object(map)),
+                other => other,
+            };
             return CatalogRunResult {
                 operation_id: op.id.to_string(),
                 domain: op.domain.to_string(),
                 method: op.method.to_string(),
-                path: rendered_path.to_string(),
+                path: rendered_path,
                 executed: true,
                 dry_run: false,
                 http_status: Some(200),
@@ -330,7 +333,7 @@ impl Site24x7Service {
                 operation_id: op.id.to_string(),
                 domain: op.domain.to_string(),
                 method: op.method.to_string(),
-                path: rendered_path.to_string(),
+                path: rendered_path,
                 executed: false,
                 dry_run: false,
                 http_status: Some(403),
@@ -367,7 +370,7 @@ impl Site24x7Service {
                 operation_id: op.id.to_string(),
                 domain: op.domain.to_string(),
                 method: op.method.to_string(),
-                path: rendered_path.to_string(),
+                path: rendered_path,
                 executed: false,
                 dry_run: false,
                 http_status: Some(401),
@@ -379,44 +382,46 @@ impl Site24x7Service {
         }
 
         if op.account_requirement.starts_with("addon:") || is_addon_domain {
+            let data = serde_json::json!({
+                "simulated": true,
+                "operation_id": op.id,
+                "domain": op.domain,
+                "path": &rendered_path,
+                "account_requirement": op.account_requirement,
+                "items": []
+            });
             return CatalogRunResult {
                 operation_id: op.id.to_string(),
                 domain: op.domain.to_string(),
                 method: op.method.to_string(),
-                path: rendered_path.to_string(),
+                path: rendered_path,
                 executed: true,
                 dry_run: false,
                 http_status: Some(200),
-                data: Some(serde_json::json!({
-                    "simulated": true,
-                    "operation_id": op.id,
-                    "domain": op.domain,
-                    "path": rendered_path,
-                    "account_requirement": op.account_requirement,
-                    "items": []
-                })),
+                data: Some(data),
                 alert: None,
                 planned_request: None,
                 summary: Some(format!("Simulated domain mock response for {}", op.id)),
             };
         }
 
+        let data = serde_json::json!({
+            "simulated": true,
+            "operation_id": op.id,
+            "method": op.method,
+            "path": &rendered_path,
+            "zaaid": zaaid,
+            "request_body": body,
+        });
         CatalogRunResult {
             operation_id: op.id.to_string(),
             domain: op.domain.to_string(),
             method: op.method.to_string(),
-            path: rendered_path.to_string(),
+            path: rendered_path,
             executed: true,
             dry_run: false,
             http_status: Some(200),
-            data: Some(serde_json::json!({
-                "simulated": true,
-                "operation_id": op.id,
-                "method": op.method,
-                "path": rendered_path,
-                "zaaid": zaaid,
-                "request_body": body,
-            })),
+            data: Some(data),
             alert: None,
             planned_request: None,
             summary: Some(format!("Simulated execution of {}", op.id)),
@@ -476,7 +481,10 @@ fn classify_raw_http_response(
                 summary: None,
             };
         }
-        let data = parsed.get("data").cloned().unwrap_or(parsed);
+        let data = match parsed {
+            Value::Object(mut map) => map.remove("data").unwrap_or(Value::Object(map)),
+            other => other,
+        };
         return CatalogRunResult {
             operation_id: op_id.to_string(),
             domain: domain.to_string(),

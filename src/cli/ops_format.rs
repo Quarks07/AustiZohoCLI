@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use comfy_table::{ContentArrangement, Table, presets::UTF8_FULL_CONDENSED};
 use serde::Serialize;
@@ -6,7 +6,7 @@ use serde_json::{Map, Value};
 
 use crate::api::ops_runner::CatalogRunResult;
 use crate::api::query::PaginatedResult;
-use crate::catalog::CatalogOperation;
+use crate::catalog::{CatalogOperation, catalog};
 use crate::cli::args::OutputFormat;
 use crate::cli::format::{
     Tabular, print_paginated, write_json_stdout, write_stdout, write_stdout_line,
@@ -136,6 +136,110 @@ impl Tabular for OpsSummaryRow {
     }
 }
 
+/// Zero-copy tabular view of a static `CatalogOperation` for `ops list`/`search`/`list-ops`.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct OpsSummaryRowRef {
+    pub id: &'static str,
+    pub domain: &'static str,
+    pub method: &'static str,
+    pub path: &'static str,
+    pub is_write: bool,
+    pub account_requirement: &'static str,
+    pub required_scopes: &'static [&'static str],
+    pub summary: &'static str,
+}
+
+impl From<&'static CatalogOperation> for OpsSummaryRowRef {
+    fn from(op: &'static CatalogOperation) -> Self {
+        Self {
+            id: op.id,
+            domain: op.domain,
+            method: op.method,
+            path: op.path,
+            is_write: op.is_write,
+            account_requirement: op.account_requirement,
+            required_scopes: op.required_scopes,
+            summary: op.summary,
+        }
+    }
+}
+
+impl Tabular for OpsSummaryRowRef {
+    fn all_columns() -> &'static [&'static str] {
+        OpsSummaryRow::all_columns()
+    }
+
+    fn default_columns() -> &'static [&'static str] {
+        OpsSummaryRow::default_columns()
+    }
+
+    fn resolve_column_alias(col: &str) -> &str {
+        OpsSummaryRow::resolve_column_alias(col)
+    }
+
+    fn cell_value(&self, col: &str) -> String {
+        match col {
+            "id" => self.id.to_string(),
+            "domain" => self.domain.to_string(),
+            "method" => self.method.to_string(),
+            "path" => self.path.to_string(),
+            "is_write" => self.is_write.to_string(),
+            "account_requirement" => self.account_requirement.to_string(),
+            "required_scopes" => {
+                if self.required_scopes.is_empty() {
+                    "-".to_string()
+                } else {
+                    self.required_scopes.join(", ")
+                }
+            }
+            "summary" => self.summary.to_string(),
+            _ => "-".to_string(),
+        }
+    }
+}
+
+/// Computes per-domain operation counts and account scopes in a single pass over the catalog.
+pub fn build_ops_domain_rows() -> Vec<OpsDomainRow> {
+    let cat = catalog();
+    let mut stats: BTreeMap<&'static str, (usize, usize, BTreeSet<&'static str>)> = BTreeMap::new();
+    for op in cat.operations {
+        let entry = stats
+            .entry(op.domain)
+            .or_insert_with(|| (0, 0, BTreeSet::new()));
+        if op.is_write {
+            entry.1 += 1;
+        } else {
+            entry.0 += 1;
+        }
+        entry.2.insert(op.account_requirement);
+    }
+
+    let mut rows = Vec::with_capacity(cat.domains.len());
+    for (domain, total) in &cat.domains {
+        let (read_ops, write_ops, account_scope) = match stats.get(domain) {
+            Some((r, w, scopes)) => {
+                let mut joined = String::new();
+                for (idx, scope) in scopes.iter().enumerate() {
+                    if idx > 0 {
+                        joined.push_str(", ");
+                    }
+                    joined.push_str(scope);
+                }
+                (*r, *w, joined)
+            }
+            None => (0, 0, String::new()),
+        };
+        rows.push(OpsDomainRow {
+            domain: domain.to_string(),
+            total_ops: *total,
+            read_ops,
+            write_ops,
+            account_scope,
+        });
+    }
+    rows
+}
+
 pub fn print_ops_domains(
     rows: &PaginatedResult<OpsDomainRow>,
     format: OutputFormat,
@@ -150,6 +254,41 @@ pub fn print_ops_list(
     columns: Option<&[String]>,
 ) -> Result<(), AppError> {
     print_paginated(rows, format, columns)
+}
+
+/// Paginates static catalog references first and renders only the requested slice with zero string clones.
+pub fn print_ops_list_from_catalog(
+    ops: Vec<&'static CatalogOperation>,
+    page: usize,
+    limit: usize,
+    format: OutputFormat,
+    columns: Option<&[String]>,
+) -> Result<(), AppError> {
+    let page = page.max(1);
+    let limit = limit.max(1);
+    let total_items = ops.len();
+    let total_pages = if total_items == 0 {
+        0
+    } else {
+        total_items.div_ceil(limit)
+    };
+    let start = (page - 1).saturating_mul(limit);
+    let items: Vec<OpsSummaryRowRef> = ops
+        .into_iter()
+        .skip(start)
+        .take(limit)
+        .map(OpsSummaryRowRef::from)
+        .collect();
+    let paged = PaginatedResult {
+        items,
+        page,
+        limit,
+        total_items,
+        total_pages,
+        cache_hit: None,
+        fetched_at: None,
+    };
+    print_paginated(&paged, format, columns)
 }
 
 pub fn print_ops_describe(op: &CatalogOperation, format: OutputFormat) -> Result<(), AppError> {
@@ -171,18 +310,20 @@ pub fn print_ops_describe(op: &CatalogOperation, format: OutputFormat) -> Result
                 "summary",
             ])
             .map_err(|e| AppError::Other(e.into()))?;
-            let path_params = op
-                .path_params
-                .iter()
-                .map(|p| p.name)
-                .collect::<Vec<_>>()
-                .join(";");
-            let query_params = op
-                .query_params
-                .iter()
-                .map(|p| p.name)
-                .collect::<Vec<_>>()
-                .join(";");
+            let mut path_params = String::new();
+            for (idx, p) in op.path_params.iter().enumerate() {
+                if idx > 0 {
+                    path_params.push(';');
+                }
+                path_params.push_str(p.name);
+            }
+            let mut query_params = String::new();
+            for (idx, p) in op.query_params.iter().enumerate() {
+                if idx > 0 {
+                    query_params.push(';');
+                }
+                query_params.push_str(p.name);
+            }
             wtr.write_record([
                 op.id,
                 op.domain,
@@ -359,11 +500,11 @@ fn render_json_array_table(items: &[Value]) -> Result<(), AppError> {
         return Ok(());
     }
 
-    let mut keys = BTreeSet::new();
+    let mut keys: BTreeSet<&str> = BTreeSet::new();
     for item in items.iter().take(25) {
         if let Some(obj) = item.as_object() {
             for k in obj.keys() {
-                keys.insert(k.clone());
+                keys.insert(k.as_str());
             }
         }
     }
@@ -398,15 +539,15 @@ fn render_json_array_table(items: &[Value]) -> Result<(), AppError> {
         "ip_address",
         "created_time",
     ];
-    let mut cols: Vec<String> = Vec::new();
+    let mut cols: Vec<&str> = Vec::new();
     for cand in prioritized {
         if keys.contains(cand) && cols.len() < 7 {
-            cols.push(cand.to_string());
+            cols.push(cand);
         }
     }
-    for k in &keys {
-        if !cols.contains(k) && cols.len() < 7 {
-            cols.push(k.clone());
+    for &k in &keys {
+        if !cols.contains(&k) && cols.len() < 7 {
+            cols.push(k);
         }
     }
 
@@ -422,7 +563,7 @@ fn render_json_array_table(items: &[Value]) -> Result<(), AppError> {
     for item in items {
         let row = cols
             .iter()
-            .map(|c| {
+            .map(|&c| {
                 item.as_object()
                     .and_then(|m| m.get(c))
                     .map(compact_json_cell)
