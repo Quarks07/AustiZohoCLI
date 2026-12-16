@@ -5,7 +5,7 @@ edition = "2024"
 description = "Dual-mode Site24x7 CLI and local stdio MCP server"
 
 [profile.release]
-opt-level = 3
+opt-level = "s"
 lto = "fat"
 codegen-units = 1
 panic = "abort"
