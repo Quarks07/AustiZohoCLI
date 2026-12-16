@@ -238,7 +238,7 @@ impl Site24x7Service {
         let summary = monitors
             .into_iter()
             .find(|m| {
-                m.monitor_id.to_ascii_lowercase() == needle || m.name.to_ascii_lowercase() == needle
+                m.monitor_id.eq_ignore_ascii_case(&needle) || m.name.eq_ignore_ascii_case(&needle)
             })
             .ok_or_else(|| {
                 AppError::ResourceNotFound(format!("Monitor '{id_or_name}' not found"))
@@ -2170,7 +2170,7 @@ impl Site24x7Service {
         if let Ok(fetch) = self.fetch_current_status(false).await {
             let (_, inline_groups) = flatten_current_status(&fetch.data);
             if let Some((gid, gname)) = inline_groups.iter().find(|(id, name)| {
-                id.to_ascii_lowercase() == needle || name.to_ascii_lowercase() == needle
+                id.eq_ignore_ascii_case(&needle) || name.eq_ignore_ascii_case(&needle)
             }) {
                 return Ok(TargetKind::Group {
                     id: gid.clone(),
@@ -2181,7 +2181,7 @@ impl Site24x7Service {
 
         let groups = self.load_groups_map(false).await;
         if let Some((gid, gname)) = groups.iter().find(|(id, name)| {
-            id.to_ascii_lowercase() == needle || name.to_ascii_lowercase() == needle
+            id.eq_ignore_ascii_case(&needle) || name.eq_ignore_ascii_case(&needle)
         }) {
             return Ok(TargetKind::Group {
                 id: gid.clone(),
@@ -2619,7 +2619,7 @@ pub(crate) fn find_monitor<'a>(
     monitors
         .iter()
         .find(|m| {
-            m.monitor_id.to_ascii_lowercase() == needle || m.name.to_ascii_lowercase() == needle
+            m.monitor_id.eq_ignore_ascii_case(&needle) || m.name.eq_ignore_ascii_case(&needle)
         })
         .ok_or_else(|| AppError::ResourceNotFound(format!("Monitor '{id_or_name}' not found")))
 }

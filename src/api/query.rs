@@ -249,12 +249,12 @@ pub fn filter_monitors(items: Vec<MonitorRecord>, filter: &MonitorFilter) -> Vec
                 return None;
             }
             if let Some(ref ty) = type_filter
-                && m.monitor_type.to_ascii_lowercase() != *ty
+                && !m.monitor_type.eq_ignore_ascii_case(ty)
             {
                 return None;
             }
             if let Some(ref grp) = group_filter {
-                let id_match = m.group_ids.iter().any(|g| g.to_ascii_lowercase() == *grp);
+                let id_match = m.group_ids.iter().any(|g| g.eq_ignore_ascii_case(grp));
                 let name_match = m
                     .group_names
                     .iter()
@@ -299,22 +299,22 @@ pub fn filter_monitors(items: Vec<MonitorRecord>, filter: &MonitorFilter) -> Vec
     matched.into_iter().map(|(_, m)| m).collect()
 }
 
+/// Orders two strings exactly like comparing their `to_ascii_lowercase()` copies, without
+/// allocating those copies on every comparison.
+fn cmp_ascii_ci(a: &str, b: &str) -> std::cmp::Ordering {
+    a.bytes()
+        .map(|c| c.to_ascii_lowercase())
+        .cmp(b.bytes().map(|c| c.to_ascii_lowercase()))
+}
+
 pub fn sort_monitors(items: &mut [MonitorRecord], sort_by: MonitorSortField, order: SortOrder) {
     items.sort_by(|a, b| {
         let primary = match sort_by {
-            MonitorSortField::Name => order.apply(
-                a.name
-                    .to_ascii_lowercase()
-                    .cmp(&b.name.to_ascii_lowercase()),
-            ),
+            MonitorSortField::Name => order.apply(cmp_ascii_ci(&a.name, &b.name)),
             MonitorSortField::Status => {
                 order.apply(a.status.severity_rank().cmp(&b.status.severity_rank()))
             }
-            MonitorSortField::Type => order.apply(
-                a.monitor_type
-                    .to_ascii_lowercase()
-                    .cmp(&b.monitor_type.to_ascii_lowercase()),
-            ),
+            MonitorSortField::Type => order.apply(cmp_ascii_ci(&a.monitor_type, &b.monitor_type)),
             MonitorSortField::ResponseTime => {
                 compare_opt_f64_none_last(a.response_time_ms, b.response_time_ms, order)
             }
@@ -326,23 +326,17 @@ pub fn sort_monitors(items: &mut [MonitorRecord], sort_by: MonitorSortField, ord
                     .group_names
                     .first()
                     .or_else(|| a.group_ids.first())
-                    .map(|s| s.to_ascii_lowercase())
-                    .unwrap_or_default();
+                    .map_or("", String::as_str);
                 let bg = b
                     .group_names
                     .first()
                     .or_else(|| b.group_ids.first())
-                    .map(|s| s.to_ascii_lowercase())
-                    .unwrap_or_default();
-                order.apply(ag.cmp(&bg))
+                    .map_or("", String::as_str);
+                order.apply(cmp_ascii_ci(ag, bg))
             }
         };
 
-        primary.then_with(|| {
-            a.name
-                .to_ascii_lowercase()
-                .cmp(&b.name.to_ascii_lowercase())
-        })
+        primary.then_with(|| cmp_ascii_ci(&a.name, &b.name))
     });
 }
 
@@ -414,7 +408,7 @@ pub fn filter_events_at(
                 }
             }
             if let Some(ref mf) = monitor_filter {
-                let id_match = ev.monitor_id.to_ascii_lowercase() == *mf;
+                let id_match = ev.monitor_id.eq_ignore_ascii_case(mf);
                 let name_match = ev.monitor_name.to_ascii_lowercase().contains(mf);
                 if !id_match && !name_match {
                     return false;
@@ -440,11 +434,7 @@ pub fn sort_events(items: &mut [EventRecord], sort_by: EventSortField, order: So
                 let br = severity_rank_label(&b.severity);
                 order.apply(ar.cmp(&br))
             }
-            EventSortField::Monitor => order.apply(
-                a.monitor_name
-                    .to_ascii_lowercase()
-                    .cmp(&b.monitor_name.to_ascii_lowercase()),
-            ),
+            EventSortField::Monitor => order.apply(cmp_ascii_ci(&a.monitor_name, &b.monitor_name)),
             EventSortField::Duration => {
                 let ad = a.duration.as_deref().map(parse_duration_str_secs);
                 let bd = b.duration.as_deref().map(parse_duration_str_secs);
@@ -498,11 +488,7 @@ pub fn sort_dashboard_summaries(
 ) {
     items.sort_by(|a, b| {
         let primary = match sort_by {
-            DashboardSortField::Name => order.apply(
-                a.bucket_name
-                    .to_ascii_lowercase()
-                    .cmp(&b.bucket_name.to_ascii_lowercase()),
-            ),
+            DashboardSortField::Name => order.apply(cmp_ascii_ci(&a.bucket_name, &b.bucket_name)),
             DashboardSortField::Total => order.apply(a.total.cmp(&b.total)),
             DashboardSortField::Up => order.apply(a.up.cmp(&b.up)),
             DashboardSortField::Down => order.apply(a.down.cmp(&b.down)),
@@ -513,11 +499,7 @@ pub fn sort_dashboard_summaries(
             }
         };
 
-        primary.then_with(|| {
-            a.bucket_name
-                .to_ascii_lowercase()
-                .cmp(&b.bucket_name.to_ascii_lowercase())
-        })
+        primary.then_with(|| cmp_ascii_ci(&a.bucket_name, &b.bucket_name))
     });
 }
 
@@ -557,11 +539,9 @@ pub fn sort_availability_rows(
 ) {
     items.sort_by(|a, b| {
         let primary = match sort_by {
-            AvailabilitySortField::Name => order.apply(
-                a.monitor_name
-                    .to_ascii_lowercase()
-                    .cmp(&b.monitor_name.to_ascii_lowercase()),
-            ),
+            AvailabilitySortField::Name => {
+                order.apply(cmp_ascii_ci(&a.monitor_name, &b.monitor_name))
+            }
             AvailabilitySortField::Availability => {
                 order.apply(a.availability_pct.total_cmp(&b.availability_pct))
             }
@@ -569,11 +549,7 @@ pub fn sort_availability_rows(
             AvailabilitySortField::Outages => order.apply(a.outage_count.cmp(&b.outage_count)),
         };
 
-        primary.then_with(|| {
-            a.monitor_name
-                .to_ascii_lowercase()
-                .cmp(&b.monitor_name.to_ascii_lowercase())
-        })
+        primary.then_with(|| cmp_ascii_ci(&a.monitor_name, &b.monitor_name))
     });
 }
 
@@ -726,5 +702,50 @@ mod tests {
         assert_eq!(matched.len(), 2);
         assert_eq!(matched[0].monitor_id, "3");
         assert_eq!(matched[1].monitor_id, "2");
+    }
+
+    #[test]
+    fn cmp_ascii_ci_matches_lowercased_string_ordering() {
+        let samples = [
+            "",
+            "a",
+            "A",
+            "ab",
+            "aB",
+            "Ab",
+            "b",
+            "B",
+            "Z",
+            "_",
+            "[",
+            "`",
+            "{",
+            "0",
+            "9",
+            "Payments Gateway API",
+            "payments gateway api",
+            "Payments-Gateway",
+            "Ä",
+            "ä",
+            "Éclair",
+            "éclair",
+            "e",
+            "E\u{301}",
+            "Grp_Core",
+            "grp_core_api",
+            "日本",
+            "nihon",
+        ];
+        for a in samples {
+            for b in samples {
+                let (lower_a, lower_b) = (a.to_ascii_lowercase(), b.to_ascii_lowercase());
+                assert_eq!(cmp_ascii_ci(a, b), lower_a.cmp(&lower_b), "{a:?} vs {b:?}");
+                assert_eq!(
+                    a.eq_ignore_ascii_case(&lower_b),
+                    lower_a == lower_b,
+                    "{a:?} vs {b:?}"
+                );
+            }
+        }
     }
 }
