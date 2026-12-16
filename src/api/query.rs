@@ -231,10 +231,36 @@ fn contains_ascii_ci(haystack: &str, needle_lc: &str) -> bool {
         return true;
     }
     let hb = haystack.as_bytes();
-    if nb.len() > hb.len() {
+    let nlen = nb.len();
+    if nlen > hb.len() {
         return false;
     }
-    hb.windows(nb.len()).any(|w| w.eq_ignore_ascii_case(nb))
+    let first_lo = nb[0];
+    let first_hi = first_lo.to_ascii_uppercase();
+    let rest = &nb[1..];
+    let limit = hb.len() - nlen;
+    let mut i = 0;
+    if first_lo == first_hi {
+        while i <= limit {
+            if hb[i] == first_lo
+                && (rest.is_empty() || hb[i + 1..i + nlen].eq_ignore_ascii_case(rest))
+            {
+                return true;
+            }
+            i += 1;
+        }
+    } else {
+        while i <= limit {
+            let b = hb[i];
+            if (b == first_lo || b == first_hi)
+                && (rest.is_empty() || hb[i + 1..i + nlen].eq_ignore_ascii_case(rest))
+            {
+                return true;
+            }
+            i += 1;
+        }
+    }
+    false
 }
 
 #[inline]

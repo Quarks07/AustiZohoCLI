@@ -6,11 +6,13 @@ use rmcp::handler::server::router::prompt::PromptRouter;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
-    CallToolResult, ContentBlock, Implementation, InitializeRequestParams, InitializeResult,
-    ServerCapabilities, ServerConfig,
+    CacheScope, CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock,
+    GetPromptRequestParams, GetPromptResponse, Implementation, InitializeRequestParams,
+    InitializeResult, ListPromptsResult, ListToolsResult, PaginatedRequestParams, Prompt,
+    ResultType, ServerCapabilities, ServerConfig, Tool,
 };
 use rmcp::service::RequestContext;
-use rmcp::{ErrorData, RoleServer, ServerHandler, prompt_handler, tool, tool_handler, tool_router};
+use rmcp::{ErrorData, RoleServer, ServerHandler, tool, tool_router};
 use serde::Serialize;
 
 use crate::api::phase1_endpoints::parse_period_or_default;
@@ -18,7 +20,10 @@ use crate::api::{
     AvailabilitySortField, DashboardSortField, EventFilter, EventSortField, MonitorFilter,
     MonitorRecord, MonitorSortField, MonitorStatus, ReportPeriod, Site24x7Service, SortOrder,
 };
-use crate::catalog::{catalog, filter_operations, find_operation, valid_domain_slugs};
+use crate::catalog::{
+    CatalogDomains, CatalogOperation, CatalogParam, catalog, filter_operations, find_operation,
+    valid_domain_slugs,
+};
 use crate::error::AppError;
 
 use super::params::{
@@ -47,6 +52,8 @@ pub struct Site24x7McpServer {
     service: Arc<Site24x7Service>,
     pub(crate) tool_router: ToolRouter<Self>,
     prompt_router: PromptRouter<Self>,
+    cached_tools: Vec<Tool>,
+    cached_prompts: Vec<Prompt>,
 }
 
 impl Site24x7McpServer {
@@ -66,14 +73,16 @@ impl Site24x7McpServer {
 
     pub fn with_modules(service: Arc<Site24x7Service>, modules: &[String]) -> Self {
         let mut tool_router = Self::tool_router();
-        let enabled: HashSet<String> = modules
-            .iter()
-            .map(|m| m.trim().to_ascii_lowercase())
-            .filter(|m| !m.is_empty())
-            .collect();
-        let allow_all = enabled.is_empty() || enabled.contains("all");
+        let allow_all = modules.is_empty()
+            || modules.iter().all(|m| m.trim().is_empty())
+            || modules.iter().any(|m| m.trim().eq_ignore_ascii_case("all"));
 
         if !allow_all {
+            let enabled: HashSet<String> = modules
+                .iter()
+                .map(|m| m.trim().to_ascii_lowercase())
+                .filter(|m| !m.is_empty())
+                .collect();
             for (tool_name, module_name) in TOOL_MODULES {
                 if !enabled.contains(*module_name) {
                     tool_router.remove_route(tool_name);
@@ -81,19 +90,25 @@ impl Site24x7McpServer {
             }
         }
 
+        let prompt_router = Self::prompt_router();
+        let cached_tools = tool_router.list_all();
+        let cached_prompts = prompt_router.list_all();
+
         Self {
             service,
             tool_router,
-            prompt_router: Self::prompt_router(),
+            prompt_router,
+            cached_tools,
+            cached_prompts,
         }
     }
 
-    pub fn registered_tools(&self) -> Vec<rmcp::model::Tool> {
-        self.tool_router.list_all()
+    pub fn registered_tools(&self) -> Vec<Tool> {
+        self.cached_tools.clone()
     }
 
-    pub fn registered_prompts(&self) -> Vec<rmcp::model::Prompt> {
-        self.prompt_router.list_all()
+    pub fn registered_prompts(&self) -> Vec<Prompt> {
+        self.cached_prompts.clone()
     }
 }
 
@@ -836,78 +851,74 @@ impl Site24x7McpServer {
         &self,
         Parameters(params): Parameters<DiscoverSite24x7ApisParams>,
     ) -> Result<CallToolResult, ErrorData> {
-        let res: Result<serde_json::Value, AppError> = if let Some(op_id) = params
+        let cat = catalog();
+        if let Some(op_id) = params
             .operation_id
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            match find_operation(op_id, params.domain.as_deref()) {
-                Some(op) => Ok(serde_json::json!({
-                    "total_catalog_operations": catalog().total_operations,
-                    "operation": op,
-                })),
+            let res = match find_operation(op_id, params.domain.as_deref()) {
+                Some(op) => Ok(DiscoverOperationResponse {
+                    operation: DiscoverCatalogOperation::from(op),
+                    total_catalog_operations: cat.total_operations,
+                }),
                 None => Err(AppError::ResourceNotFound(format!(
                     "Catalog operation '{op_id}' not found."
                 ))),
-            }
-        } else {
-            let trimmed_domain = params
-                .domain
-                .as_deref()
-                .map(str::trim)
-                .filter(|d| !d.is_empty());
+            };
+            return Ok(to_tool_result(res));
+        }
+
+        let trimmed_domain = params
+            .domain
+            .as_deref()
+            .map(str::trim)
+            .filter(|d| !d.is_empty());
+        let invalid_domain =
+            trimmed_domain.filter(|d| !cat.domains.contains_key_ignore_ascii_case(d));
+
+        let matches = filter_operations(
+            trimmed_domain,
+            params.method.as_deref(),
+            false,
+            false,
+            params.query.as_deref(),
+        );
+        let total_matches = matches.len();
+        let limit = params.limit.unwrap_or(25).clamp(1, 100);
+        let operations: Vec<DiscoverOpSummary> = matches
+            .into_iter()
+            .take(limit)
+            .map(DiscoverOpSummary::from)
+            .collect();
+        let returned = operations.len();
+
+        let hint = if let Some(bad_dom) = invalid_domain {
             let valid_domains = valid_domain_slugs();
-            let invalid_domain = trimmed_domain
-                .filter(|d| !catalog().domains.contains_key_ignore_ascii_case(d))
-                .map(str::to_string);
-
-            let matches = filter_operations(
-                trimmed_domain,
-                params.method.as_deref(),
-                false,
-                false,
-                params.query.as_deref(),
-            );
-            let total_matches = matches.len();
-            let limit = params.limit.unwrap_or(25).clamp(1, 100);
-            let ops: Vec<serde_json::Value> = matches
-                .into_iter()
-                .take(limit)
-                .map(|op| {
-                    serde_json::json!({
-                        "id": op.id,
-                        "domain": op.domain,
-                        "method": op.method,
-                        "path": op.path,
-                        "is_write": op.is_write,
-                        "account_requirement": op.account_requirement,
-                        "summary": op.summary,
-                    })
-                })
-                .collect();
-
-            let mut body = serde_json::json!({
-                "total_catalog_operations": catalog().total_operations,
-                "domains": &catalog().domains,
-                "total_matches": total_matches,
-                "returned": ops.len(),
-                "operations": ops,
-            });
-            if let Some(bad_dom) = invalid_domain {
-                body["hint"] = serde_json::json!(format!(
-                    "Unknown domain '{bad_dom}'. Valid domain slugs: {}. Retry without `domain` or pick a valid slug above with a short keyword `query` (e.g. 'maintenance' or 'schedule').",
-                    valid_domains.join(", ")
-                ));
-            } else if total_matches == 0 {
-                body["hint"] = serde_json::json!(format!(
-                    "No operations matched. Try omitting `domain` or using shorter keyword(s) in `query` (e.g. 'maintenance', 'schedule', 'monitor'). Valid domain slugs: {}.",
-                    valid_domains.join(", ")
-                ));
-            }
-            Ok(body)
+            Some(format!(
+                "Unknown domain '{bad_dom}'. Valid domain slugs: {}. Retry without `domain` or pick a valid slug above with a short keyword `query` (e.g. 'maintenance' or 'schedule').",
+                valid_domains.join(", ")
+            ))
+        } else if total_matches == 0 {
+            let valid_domains = valid_domain_slugs();
+            Some(format!(
+                "No operations matched. Try omitting `domain` or using shorter keyword(s) in `query` (e.g. 'maintenance', 'schedule', 'monitor'). Valid domain slugs: {}.",
+                valid_domains.join(", ")
+            ))
+        } else {
+            None
         };
-        Ok(to_tool_result(res))
+
+        let body = DiscoverOpsResponse {
+            domains: &cat.domains,
+            hint,
+            operations,
+            returned,
+            total_catalog_operations: cat.total_operations,
+            total_matches,
+        };
+        Ok(to_tool_result(Ok(body)))
     }
 
     #[tool(
@@ -938,8 +949,6 @@ impl Site24x7McpServer {
     }
 }
 
-#[tool_handler(router = self.tool_router)]
-#[prompt_handler(router = self.prompt_router)]
 impl ServerHandler for Site24x7McpServer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(
@@ -962,6 +971,147 @@ impl ServerHandler for Site24x7McpServer {
         self.service.client().spawn_warmup();
         std::future::ready(self.negotiate_initialize(&request))
     }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let tcc = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
+        self.tool_router.call(tcc).await
+    }
+
+    async fn list_tools(
+        &self,
+        request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        rmcp::handler::server::common::reject_cursor(request.as_ref())?;
+        let supports_cache_hints = context
+            .protocol_version()
+            .is_some_and(|version| version >= rmcp::model::ProtocolVersion::V_2026_07_28);
+        Ok(ListToolsResult {
+            result_type: Some(ResultType::COMPLETE),
+            tools: self.cached_tools.clone(),
+            meta: None,
+            next_cursor: None,
+            ttl_ms: supports_cache_hints.then_some(0),
+            cache_scope: supports_cache_hints.then_some(CacheScope::Public),
+        })
+    }
+
+    fn get_tool(&self, name: &str) -> Option<Tool> {
+        self.tool_router.get(name).cloned()
+    }
+
+    async fn get_prompt(
+        &self,
+        request: GetPromptRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<GetPromptResponse, ErrorData> {
+        let prompt_context = rmcp::handler::server::prompt::PromptContext::new(
+            self,
+            request.name,
+            request.arguments,
+            context,
+        );
+        self.prompt_router.get_prompt(prompt_context).await
+    }
+
+    async fn list_prompts(
+        &self,
+        request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListPromptsResult, ErrorData> {
+        rmcp::handler::server::common::reject_cursor(request.as_ref())?;
+        let supports_cache_hints = context
+            .protocol_version()
+            .is_some_and(|version| version >= rmcp::model::ProtocolVersion::V_2026_07_28);
+        Ok(ListPromptsResult {
+            result_type: Some(ResultType::COMPLETE),
+            prompts: self.cached_prompts.clone(),
+            meta: None,
+            next_cursor: None,
+            ttl_ms: supports_cache_hints.then_some(0),
+            cache_scope: supports_cache_hints.then_some(CacheScope::Public),
+        })
+    }
+}
+
+// Field order matches serde_json::Map (BTreeMap alphabetical) for byte-identical JSON without Value trees.
+#[derive(Serialize)]
+struct DiscoverCatalogOperation {
+    account_requirement: &'static str,
+    domain: &'static str,
+    has_body: bool,
+    id: &'static str,
+    is_write: bool,
+    method: &'static str,
+    path: &'static str,
+    path_params: &'static [CatalogParam],
+    query_params: &'static [CatalogParam],
+    required_scopes: &'static [&'static str],
+    summary: &'static str,
+}
+
+impl From<&'static CatalogOperation> for DiscoverCatalogOperation {
+    fn from(op: &'static CatalogOperation) -> Self {
+        Self {
+            account_requirement: op.account_requirement,
+            domain: op.domain,
+            has_body: op.has_body,
+            id: op.id,
+            is_write: op.is_write,
+            method: op.method,
+            path: op.path,
+            path_params: op.path_params,
+            query_params: op.query_params,
+            required_scopes: op.required_scopes,
+            summary: op.summary,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct DiscoverOperationResponse {
+    operation: DiscoverCatalogOperation,
+    total_catalog_operations: usize,
+}
+
+#[derive(Serialize)]
+struct DiscoverOpSummary {
+    account_requirement: &'static str,
+    domain: &'static str,
+    id: &'static str,
+    is_write: bool,
+    method: &'static str,
+    path: &'static str,
+    summary: &'static str,
+}
+
+impl From<&'static CatalogOperation> for DiscoverOpSummary {
+    fn from(op: &'static CatalogOperation) -> Self {
+        Self {
+            account_requirement: op.account_requirement,
+            domain: op.domain,
+            id: op.id,
+            is_write: op.is_write,
+            method: op.method,
+            path: op.path,
+            summary: op.summary,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct DiscoverOpsResponse<'a> {
+    domains: &'a CatalogDomains,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hint: Option<String>,
+    operations: Vec<DiscoverOpSummary>,
+    returned: usize,
+    total_catalog_operations: usize,
+    total_matches: usize,
 }
 
 fn resolve_exclusive_target(
