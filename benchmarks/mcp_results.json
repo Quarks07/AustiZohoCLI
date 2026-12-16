@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-15T11:56:18.839366+00:00",
+  "generated_at": "2026-12-16T05:35:41.135918+00:00",
   "runs": 5,
   "targets": {
     "monitor_id": "77012000000004049",
@@ -13,14 +13,14 @@
     "B0_context_window_tax": {
       "name": "B0 \u2014 Context Window Tax (tools/list)",
       "s247": {
-        "tool_count": 27,
-        "raw_json_bytes": 26315,
-        "estimated_tokens": 6579,
+        "tool_count": 29,
+        "raw_json_bytes": 29058,
+        "estimated_tokens": 7265,
         "latency": {
-          "min_ms": 0.14,
-          "p50_ms": 0.18,
-          "p95_ms": 0.63,
-          "mean_ms": 0.28
+          "min_ms": 0.24,
+          "p50_ms": 0.27,
+          "p95_ms": 0.92,
+          "mean_ms": 0.43
         }
       },
       "zoho_mcp": {
@@ -40,13 +40,13 @@
         "ok_runs": 5,
         "cache_hits": 0,
         "latency": {
-          "min_ms": 79.01,
-          "p50_ms": 89.54,
-          "p95_ms": 202.03,
-          "mean_ms": 116.49
+          "min_ms": 68.43,
+          "p50_ms": 70.96,
+          "p95_ms": 155.32,
+          "mean_ms": 91.54
         },
-        "payload_bytes": 10264,
-        "estimated_tokens": 2566,
+        "payload_bytes": 9473,
+        "estimated_tokens": 2369,
         "errors": [],
         "upstream_api_calls": 1
       },
@@ -57,13 +57,13 @@
         "ok_runs": 5,
         "cache_hits": 5,
         "latency": {
-          "min_ms": 83.33,
-          "p50_ms": 88.74,
-          "p95_ms": 91.71,
-          "mean_ms": 88.37
+          "min_ms": 67.98,
+          "p50_ms": 69.43,
+          "p95_ms": 74.92,
+          "mean_ms": 70.38
         },
-        "payload_bytes": 10262,
-        "estimated_tokens": 2566,
+        "payload_bytes": 9471,
+        "estimated_tokens": 2368,
         "errors": [],
         "upstream_api_calls": 0
       },
@@ -88,13 +88,13 @@
         "ok_runs": 5,
         "cache_hits": 0,
         "latency": {
-          "min_ms": 67.04,
-          "p50_ms": 73.61,
-          "p95_ms": 80.46,
-          "mean_ms": 74.12
+          "min_ms": 62.17,
+          "p50_ms": 65.1,
+          "p95_ms": 76.14,
+          "mean_ms": 68.47
         },
-        "payload_bytes": 9697,
-        "estimated_tokens": 2425,
+        "payload_bytes": 9705,
+        "estimated_tokens": 2427,
         "errors": [],
         "upstream_api_calls": 1
       },
@@ -105,13 +105,13 @@
         "ok_runs": 5,
         "cache_hits": 5,
         "latency": {
-          "min_ms": 0.23,
-          "p50_ms": 0.25,
-          "p95_ms": 0.28,
-          "mean_ms": 0.25
+          "min_ms": 0.42,
+          "p50_ms": 0.43,
+          "p95_ms": 0.46,
+          "mean_ms": 0.43
         },
-        "payload_bytes": 9696,
-        "estimated_tokens": 2424,
+        "payload_bytes": 9704,
+        "estimated_tokens": 2426,
         "errors": [],
         "upstream_api_calls": 0
       },
@@ -136,10 +136,10 @@
         "ok_runs": 5,
         "cache_hits": 5,
         "latency": {
-          "min_ms": 112.87,
-          "p50_ms": 119.6,
-          "p95_ms": 168.9,
-          "mean_ms": 129.46
+          "min_ms": 80.85,
+          "p50_ms": 87.39,
+          "p95_ms": 141.43,
+          "mean_ms": 98.88
         },
         "payload_bytes": 3831,
         "estimated_tokens": 958,
@@ -163,10 +163,10 @@
         "ok_runs": 5,
         "cache_hits": 0,
         "latency": {
-          "min_ms": 79.77,
-          "p50_ms": 86.44,
-          "p95_ms": 87.29,
-          "mean_ms": 84.76
+          "min_ms": 80.11,
+          "p50_ms": 85.02,
+          "p95_ms": 91.75,
+          "mean_ms": 85.41
         },
         "payload_bytes": 268,
         "estimated_tokens": 67,
@@ -190,10 +190,10 @@
         "ok_runs": 5,
         "cache_hits": 0,
         "latency": {
-          "min_ms": 300.59,
-          "p50_ms": 339.25,
-          "p95_ms": 355.11,
-          "mean_ms": 335.62
+          "min_ms": 280.49,
+          "p50_ms": 335.14,
+          "p95_ms": 366.72,
+          "mean_ms": 324.0
         },
         "payload_bytes": 6103,
         "estimated_tokens": 1526,
@@ -206,10 +206,10 @@
         "ok_runs": 5,
         "cache_hits": 5,
         "latency": {
-          "min_ms": 220.15,
-          "p50_ms": 246.85,
-          "p95_ms": 294.55,
-          "mean_ms": 249.04
+          "min_ms": 195.14,
+          "p50_ms": 232.24,
+          "p95_ms": 322.68,
+          "mean_ms": 243.94
         },
         "payload_bytes": 6102,
         "estimated_tokens": 1526,

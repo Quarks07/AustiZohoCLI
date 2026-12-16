@@ -14,17 +14,19 @@ use crate::api::{
     AvailabilitySortField, DashboardSortField, EventFilter, EventSortField, MonitorFilter,
     MonitorSortField, MonitorStatus, ReportPeriod, Site24x7Service, SortOrder,
 };
+use crate::catalog::{catalog, filter_operations, find_operation};
 use crate::error::AppError;
 
 use super::params::{
     AnalyzeActivityChangesParams, AnalyzeOutagePatternsParams, ApplyItAutomationParams,
     AuditAlertingConfigParams, AuditItAutomationsParams, AuditMaintenanceParams,
-    AvailabilityReportParams, DashboardOverviewParams, GetAnomalyInsightsParams,
-    GetDependencyImpactParams, GetMonitorParams, GetOrgContextParams, GetPerformanceRankingsParams,
-    GetSecurityPostureParams, GetSlaExecutiveReportParams, InspectProblemsParams, ListEventsParams,
-    ListMonitorGroupsParams, ListMonitorsParams, MonitorTimelineParams, OutagesReportParams,
-    PerformanceReportParams, PollLogsParams, PreviewItAutomationParams, RunFullRcaParams,
-    SummaryReportParams, TriageSnapshotParams,
+    AvailabilityReportParams, DashboardOverviewParams, DiscoverSite24x7ApisParams,
+    ExecuteSite24x7ApiParams, GetAnomalyInsightsParams, GetDependencyImpactParams,
+    GetMonitorParams, GetOrgContextParams, GetPerformanceRankingsParams, GetSecurityPostureParams,
+    GetSlaExecutiveReportParams, InspectProblemsParams, ListEventsParams, ListMonitorGroupsParams,
+    ListMonitorsParams, MonitorTimelineParams, OutagesReportParams, PerformanceReportParams,
+    PollLogsParams, PreviewItAutomationParams, RunFullRcaParams, SummaryReportParams,
+    TriageSnapshotParams,
 };
 
 const SERVER_INSTRUCTIONS: &str = "Query Site24x7 monitors, NOC health dashboards, paginated \
@@ -53,6 +55,7 @@ impl Site24x7McpServer {
                 "security".to_string(),
                 "reports".to_string(),
                 "org".to_string(),
+                "ops".to_string(),
             ],
         )
     }
@@ -118,6 +121,8 @@ const TOOL_MODULES: &[(&str, &str)] = &[
     ("get_anomaly_insights", "aiops"),
     ("get_security_posture", "security"),
     ("get_org_context", "org"),
+    ("discover_site24x7_apis", "ops"),
+    ("execute_site24x7_api", "ops"),
 ];
 
 #[tool_router]
@@ -762,6 +767,93 @@ impl Site24x7McpServer {
         let res = self
             .service
             .get_org_context(params.date.as_deref(), params.monitor_id.as_deref())
+            .await;
+        Ok(to_tool_result(res))
+    }
+
+    #[tool(
+        name = "discover_site24x7_apis",
+        description = "Search or inspect all 884 Site24x7 OpenAPI operations across 20 domains (Servers, Cloud, Network, NCM, NetFlow, IPAM, RUM, APM, AppLogs, Pollers, Tickets, MSP, BU, Core, Reports).",
+        annotations(read_only_hint = true, destructive_hint = false)
+    )]
+    pub async fn discover_site24x7_apis(
+        &self,
+        Parameters(params): Parameters<DiscoverSite24x7ApisParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let res: Result<serde_json::Value, AppError> = if let Some(op_id) = params
+            .operation_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            match find_operation(op_id, params.domain.as_deref()) {
+                Some(op) => Ok(serde_json::json!({
+                    "total_catalog_operations": catalog().total_operations,
+                    "operation": op,
+                })),
+                None => Err(AppError::ResourceNotFound(format!(
+                    "Catalog operation '{op_id}' not found."
+                ))),
+            }
+        } else {
+            let matches = filter_operations(
+                params.domain.as_deref(),
+                params.method.as_deref(),
+                false,
+                false,
+                params.query.as_deref(),
+            );
+            let total_matches = matches.len();
+            let limit = params.limit.unwrap_or(25).clamp(1, 100);
+            let ops: Vec<serde_json::Value> = matches
+                .into_iter()
+                .take(limit)
+                .map(|op| {
+                    serde_json::json!({
+                        "id": op.id,
+                        "domain": op.domain,
+                        "method": op.method,
+                        "path": op.path,
+                        "is_write": op.is_write,
+                        "account_requirement": op.account_requirement,
+                        "summary": op.summary,
+                    })
+                })
+                .collect();
+            Ok(serde_json::json!({
+                "total_catalog_operations": catalog().total_operations,
+                "domains": &catalog().domains,
+                "total_matches": total_matches,
+                "returned": ops.len(),
+                "operations": ops,
+            }))
+        };
+        Ok(to_tool_result(res))
+    }
+
+    #[tool(
+        name = "execute_site24x7_api",
+        description = "Execute any of the 884 Site24x7 catalog operations with account compatibility alerts. POST/PUT/DELETE writes default to dry-run preview unless dry_run=false and confirm=true.",
+        annotations(read_only_hint = false, destructive_hint = true)
+    )]
+    pub async fn execute_site24x7_api(
+        &self,
+        Parameters(params): Parameters<ExecuteSite24x7ApiParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let path_params = params.path_params.unwrap_or_default();
+        let query_params = params.query_params.unwrap_or_default();
+        let res = self
+            .service
+            .execute_catalog_operation(
+                &params.operation_id,
+                None,
+                &path_params,
+                &query_params,
+                params.body.as_ref(),
+                params.zaaid.as_deref(),
+                params.dry_run,
+                params.confirm,
+            )
             .await;
         Ok(to_tool_result(res))
     }

@@ -301,6 +301,53 @@ impl Site24x7Client {
         parse_envelope(&raw_json)
     }
 
+    /// Executes an arbitrary HTTP request with optional custom headers (e.g. `zaaid`), returning
+    /// `(status_code, body)` cleanly so the Account Compatibility Alert engine can inspect 4xx/5xx payloads.
+    pub async fn request_raw(
+        &self,
+        method_str: &str,
+        path: &str,
+        body: Option<&serde_json::Value>,
+        extra_headers: &[(&str, &str)],
+    ) -> Result<(u16, String), AppError> {
+        let method = Method::from_bytes(method_str.trim().to_ascii_uppercase().as_bytes())
+            .map_err(|e| {
+                AppError::InvalidArgument(format!("Invalid HTTP method '{method_str}': {e}"))
+            })?;
+
+        match &self.mode {
+            BackendMode::Mock => {
+                if method == Method::GET {
+                    match mock_data::response_for_path(path) {
+                        Ok(payload) => Ok((200, payload.to_string())),
+                        Err(AppError::ApiError { code, message }) => Ok((
+                            404,
+                            serde_json::json!({"error_code": code, "message": message}).to_string(),
+                        )),
+                        Err(AppError::ResourceNotFound(msg)) => Ok((
+                            404,
+                            serde_json::json!({"error_code": 1002, "message": msg}).to_string(),
+                        )),
+                        Err(e) => Err(e),
+                    }
+                } else {
+                    let payload = mock_data::write_response_for_path(method.as_str(), path, body)?;
+                    Ok((200, payload))
+                }
+            }
+            BackendMode::Live { .. } => {
+                if matches!(
+                    method,
+                    Method::POST | Method::PUT | Method::DELETE | Method::PATCH
+                ) {
+                    self.invalidate_monitors_metadata_cache();
+                }
+                self.send_live_request_core(method, path, body, extra_headers, false)
+                    .await
+            }
+        }
+    }
+
     /// Clears the cached `/monitors` metadata and fleet disk cache (e.g. after updating monitor action mappings).
     pub fn invalidate_monitors_metadata_cache(&self) {
         if let Ok(mut guard) = self.memory_cache.write() {
@@ -322,6 +369,20 @@ impl Site24x7Client {
         path: &str,
         body: Option<&serde_json::Value>,
     ) -> Result<String, AppError> {
+        let (_, body) = self
+            .send_live_request_core(method, path, body, &[], true)
+            .await?;
+        Ok(body)
+    }
+
+    async fn send_live_request_core(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&serde_json::Value>,
+        extra_headers: &[(&str, &str)],
+        fail_on_non_success: bool,
+    ) -> Result<(u16, String), AppError> {
         let BackendMode::Live {
             auth,
             interactive,
@@ -329,7 +390,7 @@ impl Site24x7Client {
             http,
         } = &self.mode
         else {
-            unreachable!("send_live_request called in Mock mode");
+            unreachable!("send_live_request_core called in Mock mode");
         };
 
         let http = match http.get() {
@@ -347,7 +408,10 @@ impl Site24x7Client {
             format!("/{path}")
         };
         let url = format!("{base_url}{normalized_path}");
-        let is_write = matches!(method, Method::POST | Method::PUT | Method::DELETE);
+        let is_write = matches!(
+            method,
+            Method::POST | Method::PUT | Method::DELETE | Method::PATCH
+        );
         let mut retries_429: u32 = 0;
         let mut retries_transport: u32 = 0;
         let mut refreshed_once = false;
@@ -362,6 +426,12 @@ impl Site24x7Client {
                     "Authorization",
                     format!("Zoho-oauthtoken {}", token.access_token),
                 );
+
+            for (hk, hv) in extra_headers {
+                if !hk.trim().is_empty() && !hv.trim().is_empty() {
+                    req = req.header(*hk, *hv);
+                }
+            }
 
             if let Some(json_body) = body {
                 let payload_bytes = serde_json::to_vec(json_body)?;
@@ -434,12 +504,16 @@ impl Site24x7Client {
                     tokio::time::sleep(wait).await;
                     continue;
                 }
-                return Err(AppError::RateLimited(resp_body));
+                if fail_on_non_success {
+                    return Err(AppError::RateLimited(resp_body));
+                }
+                return Ok((status.as_u16(), resp_body));
             }
 
             if status == StatusCode::UNAUTHORIZED
                 && !refreshed_once
                 && !is_html_unauthorized_page(&headers, &resp_body)
+                && !is_scope_unauthorized(&resp_body)
             {
                 refreshed_once = true;
                 tracing::info!(
@@ -448,6 +522,10 @@ impl Site24x7Client {
                 );
                 token = auth.refresh_if_stale(&token.access_token).await?;
                 continue;
+            }
+
+            if !fail_on_non_success {
+                return Ok((status.as_u16(), resp_body));
             }
 
             if is_write && matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
@@ -470,7 +548,7 @@ impl Site24x7Client {
                 });
             }
 
-            return Ok(resp_body);
+            return Ok((status.as_u16(), resp_body));
         }
     }
 
@@ -644,4 +722,15 @@ fn is_html_unauthorized_page(headers: &HeaderMap, body: &str) -> bool {
     lower.starts_with("<!doctype html")
         || lower.starts_with("<html")
         || (lower.contains("unauthorized access") && lower.contains('<'))
+}
+
+fn is_scope_unauthorized(body: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| {
+            v.get("error_code")
+                .or_else(|| v.get("code"))
+                .and_then(|c| c.as_i64())
+        })
+        == Some(1121)
 }

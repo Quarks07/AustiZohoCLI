@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
@@ -768,6 +770,107 @@ pub struct GetOrgContextParams {
     /// Optional monitor ID or name to include monitor notes and filter logs.
     #[serde(default, deserialize_with = "deserialize_opt_string")]
     pub monitor_id: Option<String>,
+}
+
+/// Deserializes `Option<BTreeMap<String, String>>` accepting `null`, empty string, JSON string, or map.
+pub fn deserialize_opt_string_map<'de, D>(
+    deserializer: D,
+) -> Result<Option<BTreeMap<String, String>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let val = Option::<Value>::deserialize(deserializer)?;
+    let parsed = match val {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return Ok(None);
+            }
+            serde_json::from_str::<Value>(trimmed).map_err(|e| {
+                serde::de::Error::custom(format!("invalid JSON object string for params map: {e}"))
+            })?
+        }
+        Some(other) => other,
+    };
+    match parsed {
+        Value::Null => Ok(None),
+        Value::Object(obj) => {
+            let mut out = BTreeMap::new();
+            for (k, v) in obj {
+                let s = match v {
+                    Value::String(s) => s,
+                    Value::Number(n) => n.to_string(),
+                    Value::Bool(b) => b.to_string(),
+                    Value::Null => continue,
+                    other => other.to_string(),
+                };
+                out.insert(k, s);
+            }
+            Ok(Some(out))
+        }
+        other => Err(serde::de::Error::custom(format!(
+            "expected JSON object or null, got {other}"
+        ))),
+    }
+}
+
+/// Parameters for `discover_site24x7_apis` (884-operation OpenAPI catalog).
+#[derive(Debug, Default, Clone, Deserialize, JsonSchema)]
+pub struct DiscoverSite24x7ApisParams {
+    /// Domain filter (core, aiops, reports, security, org, crud, servers, cloud, network, ncm, netflow, ipam, rum, apm, applogs, pollers, tickets, msp, bu, billing).
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub domain: Option<String>,
+
+    /// Keyword matched against id, path, summary, and domain.
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub query: Option<String>,
+
+    /// HTTP method filter: GET, POST, PUT, or DELETE.
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub method: Option<String>,
+
+    /// Exact operation ID to inspect full parameters, path template, and required scopes.
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub operation_id: Option<String>,
+
+    /// Max matching operations to return (default 25, max 100).
+    #[serde(default, deserialize_with = "deserialize_opt_usize")]
+    pub limit: Option<usize>,
+}
+
+/// Parameters for `execute_site24x7_api` (universal catalog runner with write guardrails).
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct ExecuteSite24x7ApiParams {
+    /// Catalog operation ID from discover_site24x7_apis.
+    pub operation_id: String,
+
+    /// Path template parameters (e.g. {"monitor_id": "7701..."}).
+    #[serde(default, deserialize_with = "deserialize_opt_string_map")]
+    #[schemars(schema_with = "opt_json_object_schema")]
+    pub path_params: Option<BTreeMap<String, String>>,
+
+    /// Query parameters map (e.g. {"period": "1"}).
+    #[serde(default, deserialize_with = "deserialize_opt_string_map")]
+    #[schemars(schema_with = "opt_json_object_schema")]
+    pub query_params: Option<BTreeMap<String, String>>,
+
+    /// Optional JSON request body for POST/PUT operations.
+    #[serde(default, deserialize_with = "deserialize_opt_json_value")]
+    #[schemars(schema_with = "opt_json_object_schema")]
+    pub body: Option<serde_json::Value>,
+
+    /// Optional Zoho Account/Customer ID (zaaid header) for MSP or BU scoping.
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub zaaid: Option<String>,
+
+    /// Safety dry-run flag (default true for writes). Must be false with confirm=true to execute POST/PUT/DELETE.
+    #[serde(default, deserialize_with = "deserialize_opt_bool")]
+    pub dry_run: Option<bool>,
+
+    /// Explicit confirmation required alongside dry_run=false to execute POST/PUT/DELETE writes.
+    #[serde(default, deserialize_with = "deserialize_opt_bool")]
+    pub confirm: Option<bool>,
 }
 
 #[cfg(test)]

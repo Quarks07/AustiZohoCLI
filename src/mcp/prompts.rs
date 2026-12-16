@@ -303,6 +303,17 @@ pub struct OrgPromptArgs {
     pub monitor_id: Option<String>,
 }
 
+#[derive(Debug, Default, Clone, Deserialize, JsonSchema)]
+pub struct ApiExplorerPromptArgs {
+    /// Domain or keyword to discover operations (e.g. network, cloud, msp, servers).
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub domain: Option<String>,
+
+    /// Search keyword (e.g. suspend, azure, poller).
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub query: Option<String>,
+}
+
 #[prompt_router(vis = "pub(super)")]
 impl Site24x7McpServer {
     // -----------------------------------------------------------------------
@@ -1027,15 +1038,48 @@ impl Site24x7McpServer {
     }
 
     // -----------------------------------------------------------------------
+    // 884-Operation API Explorer (1)
+    // -----------------------------------------------------------------------
+
+    #[prompt(
+        name = "api-explorer",
+        description = "Discover and safely execute any of the 884 Site24x7 OpenAPI operations across 20 domains"
+    )]
+    pub async fn prompt_api_explorer(
+        &self,
+        Parameters(args): Parameters<ApiExplorerPromptArgs>,
+    ) -> Result<GetPromptResult, ErrorData> {
+        let mut filters = Vec::new();
+        if let Some(d) = args.domain {
+            filters.push(format!("`domain=\"{d}\"`"));
+        }
+        if let Some(q) = args.query {
+            filters.push(format!("`query=\"{q}\"`"));
+        }
+        let filter_str = if filters.is_empty() {
+            "no filters (or pass domain/query as needed)".to_string()
+        } else {
+            filters.join(", ")
+        };
+        let text = format!(
+            "1. Call `discover_site24x7_apis` with {filter_str} to locate matching operation IDs across the 884-operation catalog.\n\
+             2. To inspect required path/query/body parameters, call `discover_site24x7_apis` with `operation_id=<id>`.\n\
+             3. For read-only GET operations, call `execute_site24x7_api(operation_id=<id>, ...)`. If an Account Compatibility Alert is returned, explain the required scope, plan, or portal type clearly.\n\
+             4. For mutating POST/PUT/DELETE operations, ALWAYS preview with `dry_run=true` first and NEVER pass `dry_run=false, confirm=true` without explicit user approval."
+        );
+        Ok(prompt_result("Site24x7 884-Operation API Explorer", text))
+    }
+
+    // -----------------------------------------------------------------------
     // Help (1)
     // -----------------------------------------------------------------------
 
     #[prompt(
         name = "help",
-        description = "Print the complete 32-command Site24x7 slash command cheat sheet"
+        description = "Print the complete 33-command Site24x7 slash command cheat sheet"
     )]
     pub async fn prompt_help(&self) -> Result<GetPromptResult, ErrorData> {
-        let text = "Output the following 32-command Site24x7 zero-UI cheat sheet verbatim (optionally also call `list_monitor_groups` if the user wants live group IDs):\n\n\
+        let text = "Output the following 33-command Site24x7 zero-UI cheat sheet verbatim (optionally also call `list_monitor_groups` if the user wants live group IDs):\n\n\
             ### Dashboards\n\
             - `/s247-overview [group]` — Executive KPI summary + failing & slowest monitors\n\
             - `/s247-triage` — One-command NOC triage (overview + unhealthy monitors + latest 5 events)\n\
@@ -1060,7 +1104,7 @@ impl Site24x7McpServer {
             - `/s247-rankings [monitor-id|monitor-type] [period]` — Top-N/Bottom-N fleet rankings or monitor trend + busy-hours\n\
             - `/s247-summary <monitor-id> [period]` — Combined availability + latency summary\n\
             - `/s247-logs <monitor-id> [YYYY-MM-DD] [limit]` — Per-location poll check logs\n\n\
-            ### AIOps RCA, Security & Org\n\
+            ### AIOps RCA, Security, Org & 884-Op Explorer\n\
             - `/s247-problems [period] [problem-id] [monitor-id]` — Zia AIOps Problems, causal paths & native `/monitors/rca`\n\
             - `/s247-anomalies [period]` — Anomaly counts, detected anomalies & settings\n\
             - `/s247-security [days]` — SSL/FQDN expiry & grades, defacement, RBL & brand reputation posture\n\
@@ -1071,7 +1115,8 @@ impl Site24x7McpServer {
             - `/s247-alert-audit [monitor-id] [days]` — Threshold, notification, integration, and missed-alert audit\n\
             - `/s247-activity <monitor-id> [hours]` — Internal Audit vs External Infra/Azure change attribution\n\
             - `/s247-maint-audit [monitor-id] [days]` — Maintenance window, suppression, and recurrence audit\n\
-            - `/s247-automation <monitor-id> [audit|reuse|create] [automation-id]` — IT Automation audit, KB recs & safe dry-run remediation\n\n\
+            - `/s247-automation <monitor-id> [audit|reuse|create] [automation-id]` — IT Automation audit, KB recs & safe dry-run remediation\n\
+            - `/s247-api-explorer [domain] [query]` — Discover & safely run any of the 884 Site24x7 OpenAPI operations\n\n\
             ### Help\n\
             - `/s247-help` — Show this command reference"
             .to_string();

@@ -15,23 +15,24 @@ Both modes share a single typed Rust core (`src/api/` and `src/auth/`), so live 
              ┌───────────────┴───────────────┐
              ▼                               ▼
    Terminal CLI (`src/cli/`)       MCP Server (`src/mcp/`)
-   table | json | csv              rmcp stdio JSON-RPC (27 tools, 32 prompts)
+   table | json | csv              rmcp stdio JSON-RPC (29 tools, 33 prompts)
              └───────────────┬───────────────┘
                              ▼
                Site24x7Service (`src/api/`)
         Live HTTP (Zoho OAuth 2.0) | Offline --mock
 ```
 
-### Site24x7 Capability Mapping
+### Site24x7 Capability Mapping (Full 884-Operation OpenAPI Coverage)
 
 | Site24x7 Area | CLI Commands | MCP Tools |
 | --- | --- | --- |
-| **Monitors** (`#/home/monitors`) | `s247 monitors list`, `get`, `groups` | `list_monitors`, `get_monitor`, `list_monitor_groups` |
+| **Monitors & Lifecycle** (`#/home/monitors`) | `s247 monitors list`, `get`, `groups`, `suspend`, `activate`, `poll-now` | `list_monitors`, `get_monitor`, `list_monitor_groups` |
 | **Dashboards** (`#/home/dashboards`) | `s247 dashboard overview`, `noc`, `by-group`, `by-type` | `get_dashboard_overview`, `get_triage_snapshot` |
 | **Events** (`#/events`) | `s247 events list`, `alarms`, `outages` | `list_events`, `get_monitor_timeline` |
 | **Reports** (`#/reports/`) | `s247 reports availability`, `performance`, `summary`, `outages`, `logs`, `top-n`, `bottom-n`, `trend`, `busy-hours`, `sla`, `fleet-counts` | `get_availability_report`, `get_performance_report`, `get_summary_report`, `get_outages_report`, `get_poll_logs`, `get_performance_rankings`, `get_sla_executive_report` |
-| **AIOps RCA, Problems & Anomalies** | `s247 rca deps`, `outages`, `alerting`, `activity`, `maintenance`, `automation`, `native`, `full`; `s247 problems list`, `get`; `s247 anomalies list`, `count`, `settings` | `get_dependency_impact`, `analyze_outage_patterns`, `audit_alerting_config`, `get_change_attribution`, `audit_maintenance_windows`, `audit_it_automation`, `preview_it_automation`, `apply_it_automation`, `run_full_rca`, `inspect_problems`, `get_anomaly_insights` |
+| **AIOps RCA, Problems & Anomalies** | `s247 rca deps`, `outages`, `alerting`, `activity`, `maintenance`, `automation`, `native`, `full`; `s247 problems list`, `get`; `s247 anomalies list`, `count`, `settings` | `get_dependency_impact`, `analyze_outage_patterns`, `audit_alerting_config`, `analyze_activity_changes`, `audit_maintenance`, `audit_it_automations`, `preview_it_automation`, `apply_it_automation`, `run_full_rca`, `inspect_problems`, `get_anomaly_insights` |
 | **Security & Org** | `s247 security posture`, `ssl`, `defacement`, `rbl`, `brand`; `s247 org tags`, `rules`, `users`, `dashboards`, `context` | `get_security_posture`, `get_org_context` |
+| **884-Op Catalog & 13 Domain Shortcuts** | `s247 ops domains\|list\|search\|describe\|run`; `s247 servers\|cloud\|network\|ncm\|netflow\|ipam\|rum\|apm\|applogs\|pollers\|tickets\|msp\|bu` (`list`, `list-ops`, `run`) | `discover_site24x7_apis`, `execute_site24x7_api` |
 | **Authentication & MCP** | `s247 auth login`, `status`, `verify`, `refresh`, `logout`, `s247 mcp [--modules ...]` | — |
 
 ---
@@ -130,6 +131,7 @@ Mock fixtures include 12 monitors (`7 Up`, `2 Down`, `1 Trouble`, `1 Critical`, 
 | `--dc <com\|in\|eu\|au\|jp\|cn>` | `com` | Data center override (`S247_DC`) |
 | `--mock` | `false` | Use offline mock fixtures (`S247_MOCK`) |
 | `--refresh` | `false` | Bypass local/in-memory API caches for fresh live data |
+| `--zaaid <ID>` | none | Optional Zoho Account/Customer ID (`zaaid` header) for MSP / BU scoping (`S247_ZAAID`) |
 | `--pretty` | `false` | Force pretty-printed JSON output even when `stdout` is piped |
 | `-v`, `--verbose` | `false` | Debug logging to `stderr` |
 
@@ -178,6 +180,15 @@ s247 rca automation apply --mock --mode create --monitors mon-103 --name hook-1 
 # Piping JSON to jq or truncating safely with head
 s247 monitors list --mock --format json | jq '.items[] | select(.status == "Down") | .name'
 s247 events list --mock | head -n 5
+
+# 884-Operation Catalog, Domain Shortcuts & Account Compatibility Alerts
+s247 ops domains
+s247 ops search suspend
+s247 ops describe network.device_list.list
+s247 network list --mock
+s247 msp list --zaaid 123456789 --format json      # Shows PORTAL_TYPE_UNSUPPORTED on non-MSP portals
+s247 monitors suspend mon-103 --mock              # Dry-run preview
+s247 monitors suspend mon-103 --mock --confirm    # Explicit write confirmation
 ```
 
 ---
@@ -216,15 +227,15 @@ Copy [`.mcp.json.example`](.mcp.json.example) to `.mcp.json` in your repository 
 }
 ```
 
-### 4. Claude Code Slash-Command Skills (32 Prompts)
+### 4. Claude Code Slash-Command Skills (33 Prompts)
 
-32 pre-built Claude Code skills are checked into `.claude/skills/s247-*/SKILL.md` and mirrored as native MCP prompts on `s247 mcp` (use `--modules core,aiops,security,reports,org` to filter exposed MCP tool modules):
+33 pre-built Claude Code skills are checked into `.claude/skills/s247-*/SKILL.md` and mirrored as native MCP prompts on `s247 mcp` (use `--modules core,aiops,security,reports,org,ops` to filter exposed MCP tool modules):
 
 - **Dashboards:** `/s247-overview`, `/s247-triage`, `/s247-noc`, `/s247-groups`, `/s247-types`
 - **Monitors:** `/s247-monitors`, `/s247-down`, `/s247-slow`, `/s247-monitor`
 - **Events:** `/s247-events`, `/s247-alarms`, `/s247-outages`, `/s247-timeline`
 - **Reports:** `/s247-availability`, `/s247-sla`, `/s247-sla-exec`, `/s247-performance`, `/s247-rankings`, `/s247-summary`, `/s247-logs`
-- **AIOps RCA, Problems, Anomalies, Security, Org & Help:** `/s247-problems`, `/s247-anomalies`, `/s247-security`, `/s247-org`, `/s247-rca`, `/s247-deps`, `/s247-outage-patterns`, `/s247-alert-audit`, `/s247-activity`, `/s247-maint-audit`, `/s247-automation`, `/s247-help`
+- **AIOps RCA, Problems, Anomalies, Security, Org, 884-Op Explorer & Help:** `/s247-problems`, `/s247-anomalies`, `/s247-security`, `/s247-org`, `/s247-rca`, `/s247-deps`, `/s247-outage-patterns`, `/s247-alert-audit`, `/s247-activity`, `/s247-maint-audit`, `/s247-automation`, `/s247-api-explorer`, `/s247-help`
 
 ---
 

@@ -1,9 +1,11 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
+use crate::api::query::paginate;
 use crate::api::{
     AnomalyItemRecord, AnomalySettingRecord, AvailabilityReportRow, AvailabilitySortField,
     BrandReputationItemRecord, ConfigRuleRecord, DashboardGroupSummary, DashboardSortField,
@@ -14,15 +16,16 @@ use crate::api::{
     StatusDashboardRecord, SummaryReport, TagRecord, UserRecord,
 };
 use crate::auth::{AuthManager, AuthStatus};
+use crate::catalog::{catalog, default_list_operation, filter_operations, find_operation};
 use crate::config::{AppConfig, DataCenter};
 use crate::error::AppError;
 
 use super::args::{
     AnomaliesArgs, AnomaliesCommands, AuthArgs, AuthCommands, Cli, DashboardArgs,
-    DashboardCommands, EventsArgs, EventsCommands, LoginArgs, McpArgs, MonitorsArgs,
-    MonitorsCommands, OrgArgs, OrgCommands, OutputFormat, ProblemsArgs, ProblemsCommands, RcaArgs,
-    RcaAutomationCommands, RcaCommands, ReportsArgs, ReportsCommands, SecurityArgs,
-    SecurityCommands, StatusArgs,
+    DashboardCommands, DomainOpsArgs, DomainOpsCommands, EventsArgs, EventsCommands, LoginArgs,
+    McpArgs, MonitorsArgs, MonitorsCommands, OpsArgs, OpsCommands, OpsRunArgs, OrgArgs,
+    OrgCommands, OutputFormat, ProblemsArgs, ProblemsCommands, RcaArgs, RcaAutomationCommands,
+    RcaCommands, ReportsArgs, ReportsCommands, SecurityArgs, SecurityCommands, StatusArgs,
 };
 use super::format::{
     print_activity_attribution_report, print_alerting_audit_report, print_dashboard_overview,
@@ -30,6 +33,10 @@ use super::format::{
     print_it_automation_audit_report, print_maintenance_audit_report, print_monitor_detail,
     print_outage_pattern_analysis, print_paginated, print_rows, resolve_columns, write_json_stdout,
     write_stdout_line,
+};
+use super::ops_format::{
+    OpsDomainRow, OpsSummaryRow, print_catalog_run_result, print_ops_describe, print_ops_domains,
+    print_ops_list,
 };
 use super::phase1_format::{
     print_anomaly_count, print_anomaly_list, print_brand_reputation_report,
@@ -519,6 +526,27 @@ pub async fn handle_monitors(
             resolve_columns::<MonitorGroupRecord>(cols.as_deref())?;
             let groups = service.list_monitor_groups(Some(cli.refresh)).await?;
             print_rows(&groups, cli.format, cols.as_deref())
+        }
+        MonitorsCommands::Suspend {
+            id_or_name,
+            confirm,
+        } => {
+            let res = service.suspend_monitor(id_or_name, *confirm).await?;
+            print_catalog_run_result(&res, cli.format)
+        }
+        MonitorsCommands::Activate {
+            id_or_name,
+            confirm,
+        } => {
+            let res = service.activate_monitor(id_or_name, *confirm).await?;
+            print_catalog_run_result(&res, cli.format)
+        }
+        MonitorsCommands::PollNow {
+            id_or_name,
+            confirm,
+        } => {
+            let res = service.poll_now_monitor(id_or_name, *confirm).await?;
+            print_catalog_run_result(&res, cli.format)
         }
     }
 }
@@ -1049,6 +1077,177 @@ pub async fn handle_org(
             print_org_context(&report, cli.format)
         }
     }
+}
+
+/// Handles `s247 ops` 884-operation catalog discovery and safe execution.
+pub async fn handle_ops(
+    cli: &Cli,
+    service: &Site24x7Service,
+    args: &OpsArgs,
+) -> Result<(), AppError> {
+    let cols = cli.parsed_columns();
+    match &args.command {
+        OpsCommands::Domains => {
+            resolve_columns::<OpsDomainRow>(cols.as_deref())?;
+            let cat = catalog();
+            let mut rows = Vec::new();
+            for (domain, total) in &cat.domains {
+                let ops = filter_operations(Some(domain), None, false, false, None);
+                let write_ops = ops.iter().filter(|op| op.is_write).count();
+                let read_ops = ops.len().saturating_sub(write_ops);
+                let scopes: BTreeSet<&str> = ops
+                    .iter()
+                    .map(|op| op.account_requirement.as_str())
+                    .collect();
+                let account_scope = scopes.into_iter().collect::<Vec<_>>().join(", ");
+                rows.push(OpsDomainRow {
+                    domain: domain.clone(),
+                    total_ops: *total,
+                    read_ops,
+                    write_ops,
+                    account_scope,
+                });
+            }
+            let paged = paginate(rows, cli.page, cli.limit);
+            print_ops_domains(&paged, cli.format, cols.as_deref())
+        }
+        OpsCommands::List(list_args) => {
+            resolve_columns::<OpsSummaryRow>(cols.as_deref())?;
+            let ops = filter_operations(
+                list_args.domain.as_deref(),
+                list_args.method.as_deref(),
+                list_args.writes_only,
+                list_args.reads_only,
+                None,
+            );
+            let rows: Vec<OpsSummaryRow> = ops.into_iter().map(OpsSummaryRow::from).collect();
+            let paged = paginate(rows, cli.page, cli.limit);
+            print_ops_list(&paged, cli.format, cols.as_deref())
+        }
+        OpsCommands::Search(search_args) => {
+            resolve_columns::<OpsSummaryRow>(cols.as_deref())?;
+            let ops = filter_operations(
+                search_args.domain.as_deref(),
+                None,
+                false,
+                false,
+                Some(&search_args.query),
+            );
+            let rows: Vec<OpsSummaryRow> = ops.into_iter().map(OpsSummaryRow::from).collect();
+            let paged = paginate(rows, cli.page, cli.limit);
+            print_ops_list(&paged, cli.format, cols.as_deref())
+        }
+        OpsCommands::Describe(desc_args) => {
+            let op = find_operation(&desc_args.operation_id, None).ok_or_else(|| {
+                AppError::ResourceNotFound(format!(
+                    "Catalog operation '{}' not found. Run `s247 ops search <keyword>` to discover IDs.",
+                    desc_args.operation_id
+                ))
+            })?;
+            print_ops_describe(op, cli.format)
+        }
+        OpsCommands::Run(run_args) => execute_ops_run(cli, service, None, run_args).await,
+    }
+}
+
+/// Handles domain shortcuts (`s247 servers`, `s247 cloud`, `s247 network`, `s247 msp`, etc.).
+pub async fn handle_domain_ops(
+    cli: &Cli,
+    service: &Site24x7Service,
+    domain: &str,
+    args: &DomainOpsArgs,
+) -> Result<(), AppError> {
+    let cols = cli.parsed_columns();
+    match &args.command {
+        DomainOpsCommands::List => {
+            let op = default_list_operation(domain).ok_or_else(|| {
+                AppError::ResourceNotFound(format!(
+                    "No default list operation registered for domain '{domain}'. Run `s247 {domain} list-ops`."
+                ))
+            })?;
+            let res = service
+                .execute_resolved_catalog_operation(
+                    op,
+                    &BTreeMap::new(),
+                    &BTreeMap::new(),
+                    None,
+                    cli.zaaid.as_deref(),
+                    Some(false),
+                    Some(false),
+                )
+                .await?;
+            print_catalog_run_result(&res, cli.format)
+        }
+        DomainOpsCommands::ListOps => {
+            resolve_columns::<OpsSummaryRow>(cols.as_deref())?;
+            let ops = filter_operations(Some(domain), None, false, false, None);
+            let rows: Vec<OpsSummaryRow> = ops.into_iter().map(OpsSummaryRow::from).collect();
+            let paged = paginate(rows, cli.page, cli.limit);
+            print_ops_list(&paged, cli.format, cols.as_deref())
+        }
+        DomainOpsCommands::Run(run_args) => {
+            execute_ops_run(cli, service, Some(domain), run_args).await
+        }
+    }
+}
+
+async fn execute_ops_run(
+    cli: &Cli,
+    service: &Site24x7Service,
+    domain_hint: Option<&str>,
+    run_args: &OpsRunArgs,
+) -> Result<(), AppError> {
+    let path_params = parse_kv_pairs(&run_args.path_params, "--path")?;
+    let query_params = parse_kv_pairs(&run_args.query_params, "--query")?;
+    let body = parse_json_body(run_args.body.as_deref())?;
+    let res = service
+        .execute_catalog_operation(
+            &run_args.operation_id,
+            domain_hint,
+            &path_params,
+            &query_params,
+            body.as_ref(),
+            cli.zaaid.as_deref(),
+            Some(!run_args.confirm),
+            Some(run_args.confirm),
+        )
+        .await?;
+    print_catalog_run_result(&res, cli.format)
+}
+
+fn parse_kv_pairs(items: &[String], flag_name: &str) -> Result<BTreeMap<String, String>, AppError> {
+    let mut map = BTreeMap::new();
+    for raw in items {
+        let Some((k, v)) = raw.split_once('=') else {
+            return Err(AppError::InvalidArgument(format!(
+                "Invalid {flag_name} value '{raw}'. Expected KEY=VALUE."
+            )));
+        };
+        let key = k.trim();
+        if key.is_empty() {
+            return Err(AppError::InvalidArgument(format!(
+                "Invalid {flag_name} value '{raw}'. Key cannot be empty."
+            )));
+        }
+        map.insert(key.to_string(), v.to_string());
+    }
+    Ok(map)
+}
+
+fn parse_json_body(raw: Option<&str>) -> Result<Option<serde_json::Value>, AppError> {
+    let Some(spec) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let text = if let Some(path) = spec.strip_prefix('@') {
+        std::fs::read_to_string(path).map_err(|e| {
+            AppError::InvalidArgument(format!("Failed to read --body file '{path}': {e}"))
+        })?
+    } else {
+        spec.to_string()
+    };
+    let parsed: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| AppError::InvalidArgument(format!("Invalid JSON in --body: {e}")))?;
+    Ok(Some(parsed))
 }
 
 // ---------------------------------------------------------------------------

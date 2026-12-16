@@ -1,12 +1,12 @@
 {
-  "generated_at": "2026-12-15T11:56:11.864197+00:00",
+  "generated_at": "2026-12-16T05:35:41.042387+00:00",
   "environment": {
     "os": "Darwin 26.5.2",
     "arch": "arm64",
     "cpu": "Apple M5",
     "binary_path": "/Users/austincelestia/.cargo/bin/s247",
-    "binary_bytes": 11176960,
-    "binary_mb": 10.66,
+    "binary_bytes": 11507616,
+    "binary_mb": 10.97,
     "runs": 5,
     "rca_monitor_id": "77012000000004334"
   },
@@ -16,66 +16,66 @@
       "command": "/Users/austincelestia/.cargo/bin/s247 --help",
       "runs": 5,
       "tool": "python_perf_counter",
-      "min_ms": 2.92,
-      "p50_ms": 3.2,
-      "p95_ms": 3.38,
-      "mean_ms": 3.17,
-      "peak_rss_mb": 7.62
+      "min_ms": 9.12,
+      "p50_ms": 9.65,
+      "p95_ms": 10.81,
+      "mean_ms": 9.81,
+      "peak_rss_mb": 8.06
     },
     {
       "name": "2. Mock dashboard overview",
       "command": "/Users/austincelestia/.cargo/bin/s247 dashboard overview --mock",
       "runs": 5,
       "tool": "python_perf_counter",
-      "min_ms": 3.56,
-      "p50_ms": 3.89,
-      "p95_ms": 4.11,
-      "mean_ms": 3.88,
-      "peak_rss_mb": 9.95
+      "min_ms": 11.77,
+      "p50_ms": 12.39,
+      "p95_ms": 16.73,
+      "mean_ms": 13.43,
+      "peak_rss_mb": 10.19
     },
     {
       "name": "3. Mock 6-subtask full RCA",
       "command": "/Users/austincelestia/.cargo/bin/s247 rca full --mock --monitor mon-103 --days 30",
       "runs": 5,
       "tool": "python_perf_counter",
-      "min_ms": 3.52,
-      "p50_ms": 3.69,
-      "p95_ms": 4.39,
-      "mean_ms": 3.88,
-      "peak_rss_mb": 10.84
+      "min_ms": 7.5,
+      "p50_ms": 8.28,
+      "p95_ms": 9.06,
+      "mean_ms": 8.3,
+      "peak_rss_mb": 11.06
     },
     {
       "name": "4a. Live dashboard overview (cold --refresh)",
       "command": "/Users/austincelestia/.cargo/bin/s247 dashboard overview --refresh",
       "runs": 5,
       "tool": "python_perf_counter",
-      "min_ms": 197.88,
-      "p50_ms": 201.65,
-      "p95_ms": 211.45,
-      "mean_ms": 204.68,
-      "peak_rss_mb": 17.03
+      "min_ms": 189.36,
+      "p50_ms": 201.84,
+      "p95_ms": 209.57,
+      "mean_ms": 200.86,
+      "peak_rss_mb": 17.33
     },
     {
       "name": "4b. Live dashboard overview (warm 30s cache)",
       "command": "/Users/austincelestia/.cargo/bin/s247 dashboard overview",
       "runs": 5,
       "tool": "python_perf_counter",
-      "min_ms": 4.04,
-      "p50_ms": 4.35,
-      "p95_ms": 4.6,
-      "mean_ms": 4.36,
-      "peak_rss_mb": 10.91
+      "min_ms": 7.18,
+      "p50_ms": 7.47,
+      "p95_ms": 7.89,
+      "mean_ms": 7.57,
+      "peak_rss_mb": 11.06
     },
     {
       "name": "5. Live 6-subtask full RCA (cold --refresh)",
       "command": "/Users/austincelestia/.cargo/bin/s247 rca full --monitor 77012000000004334 --days 30 --hours 24 --refresh",
       "runs": 5,
       "tool": "python_perf_counter",
-      "min_ms": 464.83,
-      "p50_ms": 508.96,
-      "p95_ms": 539.01,
-      "mean_ms": 502.55,
-      "peak_rss_mb": 19.14
+      "min_ms": 437.89,
+      "p50_ms": 465.13,
+      "p95_ms": 507.89,
+      "mean_ms": 473.76,
+      "peak_rss_mb": 19.31
     }
   ],
   "sequential_curl_rest": {
@@ -91,9 +91,9 @@
       "/Users/austincelestia/.cargo/bin/s247 events list --refresh --limit 10 --format json"
     ],
     "runs": 5,
-    "min_ms": 612.08,
-    "p50_ms": 635.57,
-    "p95_ms": 673.66,
-    "mean_ms": 644.01
+    "min_ms": 559.82,
+    "p50_ms": 565.09,
+    "p95_ms": 571.97,
+    "mean_ms": 566.1
   }
 }

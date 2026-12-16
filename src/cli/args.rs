@@ -56,6 +56,10 @@ pub struct Cli {
     #[arg(long, global = true, default_value_t = false)]
     pub refresh: bool,
 
+    /// Optional Zoho Account/Customer ID (`zaaid` header) for MSP / Business Unit scoping.
+    #[arg(long, global = true, env = "S247_ZAAID")]
+    pub zaaid: Option<String>,
+
     /// Force pretty-printed JSON output even when stdout is piped.
     #[arg(long, global = true, default_value_t = false)]
     pub pretty: bool,
@@ -115,6 +119,48 @@ pub enum Commands {
 
     /// Query organization tags, configuration rules, users, status pages, and IT automation logs.
     Org(OrgArgs),
+
+    /// Discover, inspect, and safely execute any of the 884 embedded Site24x7 OpenAPI operations.
+    Ops(OpsArgs),
+
+    /// Server monitoring inventory and catalog operations.
+    Servers(DomainOpsArgs),
+
+    /// Cloud monitoring (AWS, Azure, GCP, Kubernetes) inventory and catalog operations.
+    Cloud(DomainOpsArgs),
+
+    /// Network devices and topology inventory and catalog operations.
+    Network(DomainOpsArgs),
+
+    /// Network Configuration Management (NCM) devices and catalog operations.
+    Ncm(DomainOpsArgs),
+
+    /// NetFlow devices, interfaces, and traffic catalog operations.
+    Netflow(DomainOpsArgs),
+
+    /// IP Address Management (IPAM) subnets and catalog operations.
+    Ipam(DomainOpsArgs),
+
+    /// Real User Monitoring (RUM / Web Transaction) catalog operations.
+    Rum(DomainOpsArgs),
+
+    /// APM Insight application monitoring catalog operations.
+    Apm(DomainOpsArgs),
+
+    /// AppLogs log profiles and search catalog operations.
+    Applogs(DomainOpsArgs),
+
+    /// On-Premise Pollers inventory and catalog operations.
+    Pollers(DomainOpsArgs),
+
+    /// Ticketing & ITSM integrations catalog operations.
+    Tickets(DomainOpsArgs),
+
+    /// Managed Service Provider (MSP) customer operations (requires MSP portal + --zaaid).
+    Msp(DomainOpsArgs),
+
+    /// Enterprise Business Unit (BU) operations (requires Enterprise BU portal + --zaaid).
+    Bu(DomainOpsArgs),
 
     /// Launch the stdio Model Context Protocol (MCP) server for AI assistants.
     Mcp(McpArgs),
@@ -197,6 +243,36 @@ pub enum MonitorsCommands {
 
     /// List all monitor groups with live health counts.
     Groups,
+
+    /// Suspend a monitor by ID or name (dry-run preview unless --confirm is passed).
+    Suspend {
+        /// Monitor ID or exact monitor name (case-insensitive).
+        id_or_name: String,
+
+        /// Execute the write operation (without --confirm, prints dry-run preview only).
+        #[arg(long, default_value_t = false)]
+        confirm: bool,
+    },
+
+    /// Activate a suspended monitor by ID or name (dry-run preview unless --confirm is passed).
+    Activate {
+        /// Monitor ID or exact monitor name (case-insensitive).
+        id_or_name: String,
+
+        /// Execute the write operation (without --confirm, prints dry-run preview only).
+        #[arg(long, default_value_t = false)]
+        confirm: bool,
+    },
+
+    /// Trigger an immediate poll for a monitor by ID or name (dry-run preview unless --confirm is passed).
+    PollNow {
+        /// Monitor ID or exact monitor name (case-insensitive).
+        id_or_name: String,
+
+        /// Execute the poll-now operation (without --confirm, prints dry-run preview only).
+        #[arg(long, default_value_t = false)]
+        confirm: bool,
+    },
 }
 
 #[derive(Debug, Args, Default)]
@@ -833,9 +909,108 @@ pub struct OrgContextArgs {
 }
 
 #[derive(Debug, Args)]
+pub struct OpsArgs {
+    #[command(subcommand)]
+    pub command: OpsCommands,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum OpsCommands {
+    /// List all 20 Site24x7 OpenAPI domains and operation counts.
+    Domains,
+
+    /// List operations in the 884-operation catalog with optional domain/method filters.
+    List(OpsListArgs),
+
+    /// Search operations by keyword across id, path, summary, and domain.
+    Search(OpsSearchArgs),
+
+    /// Show full parameters, path template, OAuth scopes, and account requirements for an operation.
+    Describe(OpsDescribeArgs),
+
+    /// Execute any catalog operation by ID (writes default to dry-run preview unless --confirm).
+    Run(OpsRunArgs),
+}
+
+#[derive(Debug, Args, Default)]
+pub struct OpsListArgs {
+    /// Filter by domain slug (e.g. network, msp, bu, core, reports, security).
+    #[arg(long)]
+    pub domain: Option<String>,
+
+    /// Filter by HTTP method (GET, POST, PUT, DELETE).
+    #[arg(long)]
+    pub method: Option<String>,
+
+    /// Show only mutating (POST/PUT/DELETE) operations.
+    #[arg(long, default_value_t = false)]
+    pub writes_only: bool,
+
+    /// Show only read-only (GET) operations.
+    #[arg(long, default_value_t = false)]
+    pub reads_only: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct OpsSearchArgs {
+    /// Search query (matched against operation id, path, summary, and domain).
+    pub query: String,
+
+    /// Optional domain filter.
+    #[arg(long)]
+    pub domain: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct OpsDescribeArgs {
+    /// Operation ID slug (e.g. network.device_list.list, monitors.suspend).
+    pub operation_id: String,
+}
+
+#[derive(Debug, Args, Default)]
+pub struct OpsRunArgs {
+    /// Catalog operation ID slug (or sub-slug when running under a domain shortcut).
+    pub operation_id: String,
+
+    /// Path parameter binding in KEY=VALUE form (repeatable).
+    #[arg(long = "path", value_name = "KEY=VALUE")]
+    pub path_params: Vec<String>,
+
+    /// Query parameter binding in KEY=VALUE form (repeatable).
+    #[arg(long = "query", value_name = "KEY=VALUE")]
+    pub query_params: Vec<String>,
+
+    /// Optional JSON request body string or `@filepath.json` for POST/PUT operations.
+    #[arg(long, value_name = "JSON|@FILE")]
+    pub body: Option<String>,
+
+    /// Required to actually execute POST, PUT, or DELETE operations (otherwise dry-run only).
+    #[arg(long, default_value_t = false)]
+    pub confirm: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct DomainOpsArgs {
+    #[command(subcommand)]
+    pub command: DomainOpsCommands,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DomainOpsCommands {
+    /// Fetch the primary inventory/list endpoint for this domain (auto-detects account compatibility).
+    List,
+
+    /// List all embedded catalog operations belonging to this domain.
+    ListOps,
+
+    /// Execute any catalog operation in this domain by full or short operation ID.
+    Run(OpsRunArgs),
+}
+
+#[derive(Debug, Args)]
 pub struct McpArgs {
-    /// Comma-separated MCP tool modules to expose (default: core,aiops,security,reports,org).
-    #[arg(long, default_value = "core,aiops,security,reports,org")]
+    /// Comma-separated MCP tool modules to expose (default: core,aiops,security,reports,org,ops).
+    #[arg(long, default_value = "core,aiops,security,reports,org,ops")]
     pub modules: String,
 }
 

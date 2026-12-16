@@ -629,6 +629,27 @@ fn mcp_stdio_json_rpc_end_to_end() {
                 "arguments": { "monitor_id": "mon-103" }
             }
         }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 29,
+            "method": "tools/call",
+            "params": {
+                "name": "discover_site24x7_apis",
+                "arguments": { "domain": "network", "limit": 5 }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 30,
+            "method": "tools/call",
+            "params": {
+                "name": "execute_site24x7_api",
+                "arguments": {
+                    "operation_id": "org.tags.create",
+                    "body": { "tag_name": "dryrun" }
+                }
+            }
+        }),
     ];
 
     {
@@ -654,8 +675,8 @@ fn mcp_stdio_json_rpc_end_to_end() {
         .collect();
     assert_eq!(
         lines.len(),
-        28,
-        "expected 28 JSON-RPC responses, got:\n{stdout_str}"
+        30,
+        "expected 30 JSON-RPC responses, got:\n{stdout_str}"
     );
 
     let mut by_id: HashMap<i64, Value> = HashMap::new();
@@ -703,8 +724,10 @@ fn mcp_stdio_json_rpc_end_to_end() {
         "get_performance_rankings",
         "get_sla_executive_report",
         "get_org_context",
+        "discover_site24x7_apis",
+        "execute_site24x7_api",
     ];
-    assert_eq!(tool_names.len(), 27);
+    assert_eq!(tool_names.len(), 29);
     for expected in expected_tools {
         assert!(tool_names.contains(expected), "missing tool {expected}");
     }
@@ -779,9 +802,10 @@ fn mcp_stdio_json_rpc_end_to_end() {
         "activity",
         "automation",
         "rca",
+        "api-explorer",
         "help",
     ];
-    assert_eq!(prompt_names.len(), 32);
+    assert_eq!(prompt_names.len(), 33);
     for expected in expected_prompts {
         assert!(prompt_names.contains(expected), "missing prompt {expected}");
     }
@@ -833,14 +857,101 @@ fn mcp_stdio_json_rpc_end_to_end() {
             .expect("groups payload");
     assert_eq!(grp_payload.as_array().map(Vec::len), Some(4));
 
-    // 14-28. RCA + Phase 1 composite MCP tools
-    for id in 14..=28 {
+    // 14-30. RCA + Phase 1 + 884-Op Catalog MCP tools
+    for id in 14..=30 {
         let res = &by_id[&id]["result"];
         assert_ne!(res["isError"], Value::Bool(true), "tool id {id} errored");
         let text = res["content"][0]["text"].as_str().expect("text");
         assert!(!text.contains('\n'), "expected compact MCP JSON");
-        let _: Value = serde_json::from_str(text).expect("valid JSON");
+        let parsed: Value = serde_json::from_str(text).expect("valid JSON");
+        if id == 29 {
+            assert_eq!(parsed["total_catalog_operations"], 884);
+        }
+        if id == 30 {
+            assert_eq!(parsed["executed"], false);
+            assert_eq!(parsed["dry_run"], true);
+        }
     }
+}
+
+#[test]
+fn cli_ops_catalog_domain_shortcuts_and_lifecycle_mock() {
+    let domains_out = Command::new(bin_path())
+        .args(["ops", "domains", "--format", "json"])
+        .output()
+        .expect("ops domains");
+    assert!(domains_out.status.success());
+    let domains_val: Value = serde_json::from_slice(&domains_out.stdout).expect("domains json");
+    assert_eq!(domains_val["total_items"], 20);
+
+    let search_out = Command::new(bin_path())
+        .args([
+            "ops", "search", "devices", "--domain", "network", "--format", "json",
+        ])
+        .output()
+        .expect("ops search");
+    assert!(search_out.status.success());
+    let search_val: Value = serde_json::from_slice(&search_out.stdout).expect("search json");
+    assert!(search_val["total_items"].as_u64().unwrap_or(0) > 0);
+
+    let desc_out = Command::new(bin_path())
+        .args([
+            "ops",
+            "describe",
+            "network.device_list.list",
+            "--format",
+            "json",
+        ])
+        .output()
+        .expect("ops describe");
+    assert!(desc_out.status.success());
+    let desc_val: Value = serde_json::from_slice(&desc_out.stdout).expect("describe json");
+    assert_eq!(desc_val["id"], "network.device_list.list");
+
+    // Dry-run guardrail for write ops and monitor suspend
+    let susp_dry = Command::new(bin_path())
+        .args([
+            "monitors", "suspend", "mon-103", "--mock", "--format", "json",
+        ])
+        .output()
+        .expect("suspend dry");
+    assert!(susp_dry.status.success());
+    let susp_val: Value = serde_json::from_slice(&susp_dry.stdout).expect("susp json");
+    assert_eq!(susp_val["executed"], false);
+    assert_eq!(susp_val["dry_run"], true);
+
+    let susp_ok = Command::new(bin_path())
+        .args([
+            "monitors",
+            "suspend",
+            "mon-103",
+            "--confirm",
+            "--mock",
+            "--format",
+            "json",
+        ])
+        .output()
+        .expect("suspend confirm");
+    assert!(susp_ok.status.success());
+    let susp_ok_val: Value = serde_json::from_slice(&susp_ok.stdout).expect("susp ok json");
+    assert_eq!(susp_ok_val["executed"], true);
+
+    // Account Compatibility Alerts in --mock for internal and msp
+    let msp_out = Command::new(bin_path())
+        .args(["msp", "list", "--mock", "--format", "json"])
+        .output()
+        .expect("msp list mock");
+    assert!(msp_out.status.success());
+    let msp_val: Value = serde_json::from_slice(&msp_out.stdout).expect("msp json");
+    assert_eq!(msp_val["alert"]["alert_code"], "PORTAL_TYPE_UNSUPPORTED");
+
+    let net_out = Command::new(bin_path())
+        .args(["network", "list", "--mock", "--format", "json"])
+        .output()
+        .expect("network list mock");
+    assert!(net_out.status.success());
+    let net_val: Value = serde_json::from_slice(&net_out.stdout).expect("net json");
+    assert_eq!(net_val["executed"], true);
 }
 
 #[test]

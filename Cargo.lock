@@ -2300,6 +2300,7 @@ dependencies = [
  "comfy-table",
  "csv",
  "directories",
+ "flate2",
  "keyring",
  "open",
  "reqwest",

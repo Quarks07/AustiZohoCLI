@@ -238,6 +238,36 @@ run_cmd_check "reports busy-hours (json)" json reports busy-hours --monitor "$MO
 run_cmd_check "reports sla (json)" json reports sla --period 7d --format json
 run_cmd_check "reports fleet-counts (json)" json reports fleet-counts --format json
 
+# 6c. 884-Operation Catalog, Monitor Lifecycle Dry-Run & Account Compatibility Alerts
+if run_cmd_check "ops domains (json)" json ops domains --format json; then
+  DOM_OK=$("$BIN" ops domains --format json | python3 -c 'import sys, json; d=json.load(sys.stdin); assert d.get("total_items")==20; print("ok")' 2>/dev/null || true)
+  if [[ "$DOM_OK" == "ok" ]]; then
+    record_pass "ops domains count==20" "verified 20 OpenAPI domains"
+  else
+    record_fail "ops domains count==20" "unexpected domain count"
+  fi
+fi
+run_cmd_check "ops describe network.device_list.list (json)" json ops describe network.device_list.list --format json
+run_cmd_check "ops run org.tags.list (json)" json ops run org.tags.list --format json
+
+if SEARCH_ALERT=$("$BIN" ops run core.search.list --query keyword=test --format json 2>/dev/null) && python3 -c 'import sys, json; d=json.loads(sys.stdin.read()); assert d.get("executed") is False and (d.get("alert") or {}).get("alert_code") in ("INTERNAL_API_RESTRICTED","SCOPE_MISSING")' <<<"$SEARCH_ALERT" 2>/dev/null; then
+  record_pass "alert: core.search.list Internal.All" "clean AccountAlert without crash"
+else
+  record_fail "alert: core.search.list Internal.All" "expected AccountAlert JSON"
+fi
+
+if MSP_ALERT=$("$BIN" msp list --format json 2>/dev/null) && python3 -c 'import sys, json; d=json.loads(sys.stdin.read()); assert d.get("executed") is False and (d.get("alert") or {}).get("alert_code")=="PORTAL_TYPE_UNSUPPORTED"' <<<"$MSP_ALERT" 2>/dev/null; then
+  record_pass "alert: msp list non-MSP portal" "clean PORTAL_TYPE_UNSUPPORTED alert"
+else
+  record_fail "alert: msp list non-MSP portal" "expected PORTAL_TYPE_UNSUPPORTED alert"
+fi
+
+if SUSP_DRY=$("$BIN" monitors suspend "$MON_ID" --format json 2>/dev/null) && python3 -c 'import sys, json; d=json.loads(sys.stdin.read()); assert d.get("executed") is False and d.get("dry_run") is True' <<<"$SUSP_DRY" 2>/dev/null; then
+  record_pass "monitors suspend dry-run guardrail" "executed=false, dry_run=true (0 writes)"
+else
+  record_fail "monitors suspend dry-run guardrail" "expected safe dry-run response"
+fi
+
 # 7. Graceful Error Handling Checks (non-zero exit, zero panics)
 run_err_check "error: invalid monitor id" "" monitors get nonexistent-mon-999999999
 run_err_check "error: invalid period" "" reports availability --monitor "$MON_ID" --period bad_period_xyz
@@ -267,6 +297,8 @@ msgs = [
     {"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {"name": "get_performance_rankings", "arguments": {"monitor_type": "URL", "limit": 5}}},
     {"jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": {"name": "get_sla_executive_report", "arguments": {"period": "7d"}}},
     {"jsonrpc": "2.0", "id": 13, "method": "tools/call", "params": {"name": "get_org_context", "arguments": {"monitor_id": mon_id}}},
+    {"jsonrpc": "2.0", "id": 14, "method": "tools/call", "params": {"name": "discover_site24x7_apis", "arguments": {"domain": "network", "limit": 5}}},
+    {"jsonrpc": "2.0", "id": 15, "method": "tools/call", "params": {"name": "execute_site24x7_api", "arguments": {"operation_id": "org.tags.create", "body": {"tag_name": "qa-dry-run"}}}},
 ]
 for m in msgs:
     print(json.dumps(m))
@@ -294,11 +326,11 @@ for idx, line in enumerate(lines, 1):
 
 tools = by_id.get(2, {}).get("result", {}).get("tools", [])
 prompts = by_id.get(3, {}).get("result", {}).get("prompts", [])
-if len(tools) != 27:
-    print(f"FAIL|expected 27 MCP tools, got {len(tools)}")
+if len(tools) != 29:
+    print(f"FAIL|expected 29 MCP tools, got {len(tools)}")
     sys.exit(0)
-if len(prompts) != 32:
-    print(f"FAIL|expected 32 MCP prompts, got {len(prompts)}")
+if len(prompts) != 33:
+    print(f"FAIL|expected 33 MCP prompts, got {len(prompts)}")
     sys.exit(0)
 
 for tid, name in [
@@ -306,6 +338,7 @@ for tid, name in [
     (7, "preview_it_automation"), (8, "inspect_problems"), (9, "get_anomaly_insights"),
     (10, "get_security_posture"), (11, "get_performance_rankings"),
     (12, "get_sla_executive_report"), (13, "get_org_context"),
+    (14, "discover_site24x7_apis"), (15, "execute_site24x7_api"),
 ]:
     res = by_id.get(tid, {}).get("result", {})
     if res.get("isError") is True:
@@ -314,11 +347,11 @@ for tid, name in [
         sys.exit(0)
     txt = (res.get("content") or [{}])[0].get("text", "")
     payload = json.loads(txt)
-    if tid == 7 and payload.get("executed") is not False:
-        print("FAIL|preview_it_automation had executed != false")
+    if tid in (7, 15) and payload.get("executed") is not False:
+        print(f"FAIL|{name} had executed != false")
         sys.exit(0)
 
-print(f"PASS|tools={len(tools)} prompts={len(prompts)} calls=10 ok")
+print(f"PASS|tools={len(tools)} prompts={len(prompts)} calls=12 ok")
 PY
 )
   if [[ "$MCP_CHECK" == PASS\|* ]]; then

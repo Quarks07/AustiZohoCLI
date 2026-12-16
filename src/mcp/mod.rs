@@ -59,12 +59,13 @@ mod tests {
     use super::params::{
         AnalyzeActivityChangesParams, AnalyzeOutagePatternsParams, ApplyItAutomationParams,
         AuditAlertingConfigParams, AuditItAutomationsParams, AuditMaintenanceParams,
-        AvailabilityReportParams, DashboardOverviewParams, GetAnomalyInsightsParams,
-        GetDependencyImpactParams, GetMonitorParams, GetOrgContextParams,
-        GetPerformanceRankingsParams, GetSecurityPostureParams, GetSlaExecutiveReportParams,
-        InspectProblemsParams, ListEventsParams, ListMonitorsParams, MonitorTimelineParams,
-        OutagesReportParams, PerformanceReportParams, PollLogsParams, PreviewItAutomationParams,
-        RunFullRcaParams, SummaryReportParams, TriageSnapshotParams,
+        AvailabilityReportParams, DashboardOverviewParams, DiscoverSite24x7ApisParams,
+        ExecuteSite24x7ApiParams, GetAnomalyInsightsParams, GetDependencyImpactParams,
+        GetMonitorParams, GetOrgContextParams, GetPerformanceRankingsParams,
+        GetSecurityPostureParams, GetSlaExecutiveReportParams, InspectProblemsParams,
+        ListEventsParams, ListMonitorsParams, MonitorTimelineParams, OutagesReportParams,
+        PerformanceReportParams, PollLogsParams, PreviewItAutomationParams, RunFullRcaParams,
+        SummaryReportParams, TriageSnapshotParams,
     };
 
     struct EmptyTokenStore;
@@ -104,10 +105,10 @@ mod tests {
     }
 
     #[test]
-    fn all_twenty_seven_tools_register_with_valid_schemas_and_server_info() {
+    fn all_twenty_nine_tools_register_with_valid_schemas_and_server_info() {
         let server = mock_mcp_server();
         let tools = server.registered_tools();
-        assert_eq!(tools.len(), 27);
+        assert_eq!(tools.len(), 29);
 
         let names: HashSet<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
         let expected = [
@@ -138,6 +139,8 @@ mod tests {
             "get_performance_rankings",
             "get_sla_executive_report",
             "get_org_context",
+            "discover_site24x7_apis",
+            "execute_site24x7_api",
         ];
         for name in expected {
             assert!(names.contains(name), "missing tool {name}");
@@ -163,29 +166,16 @@ mod tests {
         assert_eq!(apply_ann.read_only_hint, Some(false));
         assert_eq!(apply_ann.destructive_hint, Some(true));
 
-        for tool in &tools {
-            if tool.name != "apply_it_automation" {
-                let ann = tool
-                    .annotations
-                    .as_ref()
-                    .unwrap_or_else(|| panic!("missing annotations on {}", tool.name));
-                assert_eq!(
-                    ann.read_only_hint,
-                    Some(true),
-                    "tool {} must set readOnlyHint=true",
-                    tool.name
-                );
-                assert_eq!(
-                    ann.destructive_hint,
-                    Some(false),
-                    "tool {} must set destructiveHint=false",
-                    tool.name
-                );
-            }
-        }
+        let exec_tool = tools
+            .iter()
+            .find(|t| t.name == "execute_site24x7_api")
+            .expect("execute_site24x7_api");
+        let exec_ann = exec_tool.annotations.as_ref().expect("exec annotations");
+        assert_eq!(exec_ann.read_only_hint, Some(false));
+        assert_eq!(exec_ann.destructive_hint, Some(true));
 
         for tool in &tools {
-            if tool.name != "apply_it_automation" {
+            if tool.name != "apply_it_automation" && tool.name != "execute_site24x7_api" {
                 let ann = tool
                     .annotations
                     .as_ref()
@@ -226,7 +216,7 @@ mod tests {
         assert!(info.instructions.is_some());
 
         let prompts = server.registered_prompts();
-        assert_eq!(prompts.len(), 32);
+        assert_eq!(prompts.len(), 33);
         let prompt_names: HashSet<&str> = prompts.iter().map(|p| p.name.as_str()).collect();
         let expected_prompts = [
             "overview",
@@ -260,6 +250,7 @@ mod tests {
             "activity",
             "automation",
             "rca",
+            "api-explorer",
             "help",
         ];
         for pname in expected_prompts {
@@ -270,16 +261,24 @@ mod tests {
     #[test]
     fn mcp_modules_filter_dynamically_gates_tools() {
         let svc = Arc::new(Site24x7Service::new(Site24x7Client::mock()));
-        let filtered =
-            Site24x7McpServer::with_modules(svc, &["core".to_string(), "security".to_string()]);
+        let filtered = Site24x7McpServer::with_modules(
+            svc,
+            &[
+                "core".to_string(),
+                "security".to_string(),
+                "ops".to_string(),
+            ],
+        );
         let names: HashSet<String> = filtered
             .registered_tools()
             .into_iter()
             .map(|t| t.name.into_owned())
             .collect();
-        assert_eq!(names.len(), 8);
+        assert_eq!(names.len(), 10);
         assert!(names.contains("list_monitors"));
         assert!(names.contains("get_security_posture"));
+        assert!(names.contains("discover_site24x7_apis"));
+        assert!(names.contains("execute_site24x7_api"));
         assert!(!names.contains("run_full_rca"));
         assert!(!names.contains("get_org_context"));
     }
@@ -632,6 +631,38 @@ mod tests {
             .await
             .expect("get_org_context");
         assert_ne!(org_ctx.is_error, Some(true));
+
+        let disc = server
+            .discover_site24x7_apis(Parameters(DiscoverSite24x7ApisParams {
+                domain: Some("network".into()),
+                query: None,
+                method: None,
+                operation_id: None,
+                limit: Some(10),
+            }))
+            .await
+            .expect("discover_site24x7_apis");
+        assert_ne!(disc.is_error, Some(true));
+        let disc_val: serde_json::Value =
+            serde_json::from_str(&extract_text(&disc)).expect("disc json");
+        assert_eq!(disc_val["total_catalog_operations"], 884);
+
+        let exec_dry = server
+            .execute_site24x7_api(Parameters(ExecuteSite24x7ApiParams {
+                operation_id: "org.tags.create".into(),
+                path_params: None,
+                query_params: None,
+                body: Some(serde_json::json!({"tag_name": "test"})),
+                zaaid: None,
+                dry_run: None,
+                confirm: None,
+            }))
+            .await
+            .expect("execute dry run");
+        let exec_val: serde_json::Value =
+            serde_json::from_str(&extract_text(&exec_dry)).expect("exec dry json");
+        assert_eq!(exec_val["executed"], false);
+        assert_eq!(exec_val["dry_run"], true);
     }
 
     #[tokio::test]

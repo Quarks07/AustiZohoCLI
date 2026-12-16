@@ -6,10 +6,10 @@
 
 ## Executive Summary
 
-- **Sub-millisecond MCP warm queries & 100% cache quota savings:** `s247` serves warm `list_monitors` calls from its 45s in-memory TTL cache in **`0.25 ms` p50** (**`294.4x`** faster than cold `73.61 ms`, **`0` upstream Site24x7 API calls**) and warm `get_triage_snapshot` calls in **`88.74 ms` p50** (**`1.01x`** faster than cold `89.54 ms`).
-- **Single-turn parallel composite workflows:** `get_triage_snapshot` (`89.54 ms` cold p50, `~2,566` tokens), `get_monitor_timeline` (`119.60 ms` p50, `~958` tokens), and `run_full_rca` (`339.25 ms` cold / `246.85 ms` warm p50, `~1,526` tokens) collapse multi-endpoint investigations into **1 MCP tool call**.
-- **Minimal context window tax:** `tools/list` exposes **27 curated tools** totaling **`26,315` bytes (~`6,579` tokens)** in **`0.18 ms` p50** over local stdio JSON-RPC.
-- **Native Rust CLI footprint & speed:** release binary is **`10.66 MB`**, starts in **`3.20 ms` p50** (`7.62 MB` RSS), completes live `dashboard overview` in **`201.65 ms` p50** (**`3.15x` faster** than `635.57 ms` sequential 3-CLI baseline), executes live 6-subtask AIOps RCA in **`508.96 ms` p50** (`19.14 MB` RSS).
+- **Sub-millisecond MCP warm queries & 100% cache quota savings:** `s247` serves warm `list_monitors` calls from its 45s in-memory TTL cache in **`0.43 ms` p50** (**`151.4x`** faster than cold `65.10 ms`, **`0` upstream Site24x7 API calls**) and warm `get_triage_snapshot` calls in **`69.43 ms` p50** (**`1.02x`** faster than cold `70.96 ms`).
+- **Single-turn parallel composite workflows:** `get_triage_snapshot` (`70.96 ms` cold p50, `~2,369` tokens), `get_monitor_timeline` (`87.39 ms` p50, `~958` tokens), and `run_full_rca` (`335.14 ms` cold / `232.24 ms` warm p50, `~1,526` tokens) collapse multi-endpoint investigations into **1 MCP tool call**.
+- **Minimal context window tax:** `tools/list` exposes **29 curated tools** totaling **`29,058` bytes (~`7,265` tokens)** in **`0.27 ms` p50** over local stdio JSON-RPC.
+- **Native Rust CLI footprint & speed:** release binary is **`10.97 MB`**, starts in **`9.65 ms` p50** (`8.06 MB` RSS), completes live `dashboard overview` in **`201.84 ms` p50** (**`2.8x` faster** than `565.09 ms` sequential 3-CLI baseline), executes live 6-subtask AIOps RCA in **`465.13 ms` p50** (`19.31 MB` RSS).
 - **Remote Zoho MCP status:** `ZOHO_MCP_URL` was unset during this run (`zoho_mcp_configured: false`), so Zoho MCP columns are marked **Not Run**.
 
 ---
@@ -18,9 +18,9 @@
 
 | Parameter | Value |
 | --- | --- |
-| **Generated (UTC)** | `2026-12-15T11:56:18.839366+00:00` |
+| **Generated (UTC)** | `2026-12-16T05:35:41.135918+00:00` |
 | **Machine** | `Darwin 26.5.2 (arm64, Apple M5)` |
-| **Binary** | `/Users/austincelestia/.cargo/bin/s247` (`11,176,960` bytes / `10.66 MB`) |
+| **Binary** | `/Users/austincelestia/.cargo/bin/s247` (`11,507,616` bytes / `10.97 MB`) |
 | **Live Target Portal** | `https://www.site24x7.in/api` |
 | **Target IDs** | Monitor: `77012000000004049`, RCA Monitor: `77012000000004334`, Group: `77012000000004538` |
 | **Token Estimate Formula** | `ceil(utf8_bytes / 4)` |
@@ -32,7 +32,7 @@
 
 | Server | Tool Count | Raw JSON Bytes | Est. Schema Tokens | `p50` (ms) | `p95` (ms) | Reduction |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| **`s247` (Local stdio)** | **27** | **26,315** | **6,579** | **0.18** | **0.63** | — |
+| **`s247` (Local stdio)** | **29** | **29,058** | **7,265** | **0.27** | **0.92** | — |
 | **Zoho MCP (`ZOHO_MCP_URL`)** | Not Run | Not Run | Not Run | Not Run | Not Run | ZOHO_MCP_URL unset |
 
 ---
@@ -41,14 +41,14 @@
 
 | Workload | `s247` Tool / Mode | Turns | `p50` (ms) | `p95` (ms) | Payload Bytes | Est. Tokens | Cache / OK | Upstream API Calls | Zoho MCP (`ZOHO_MCP_URL`) | Comparison / Notes |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | --- | --- | --- | --- |
-| **B1 — Fleet Health Triage (Cold)** | `get_triage_snapshot` (`refresh=true`) | 1 | **89.54** | 202.03 | 10,264 | 2,566 | 0/5 cache, 5/5 ok | 1 | Not Run (ZOHO_MCP_URL unset) | Single parallel call + Rust percentiles |
-| **B1 — Fleet Health Triage (Warm)** | `get_triage_snapshot` (`refresh=false`) | 1 | **88.74** | 91.71 | 10,262 | 2,566 | 5/5 cache, 5/5 ok | 0 | Not Run (ZOHO_MCP_URL unset) | **1.01x** faster vs cold `s247` |
-| **B2 — Fleet List (Cold)** | `list_monitors` (`refresh=true`) | 1 | **73.61** | 80.46 | 9,697 | 2,425 | 0/5 cache, 5/5 ok | 1 | Not Run (ZOHO_MCP_URL unset) | Single REST fetch + sort/paginate |
-| **B2 — Fleet List (Warm Cache)** | `list_monitors` (`refresh=false`) | 1 | **0.25** | 0.28 | 9,696 | 2,424 | 5/5 cache, 5/5 ok | 0 | Not Run (ZOHO_MCP_URL unset) | **294.4x** faster vs cold; **100% API quota saved** |
-| **B3 — Monitor Timeline** | `get_monitor_timeline` (`24h`) | 1 | **119.60** | 168.90 | 3,831 | 958 | 5/5 cache, 5/5 ok | 4 | Not Run (ZOHO_MCP_URL unset) | Parallel `tokio::join!` across 4 endpoints |
-| **B4 — Group SLA Compliance** | `get_availability_report` (`7d`) | 1 | **86.44** | 87.29 | 268 | 67 | 0/5 cache, 5/5 ok | 1 | Not Run (ZOHO_MCP_URL unset) | Deterministic Rust `sla_breached` & margin math |
-| **B5 — 6-Subtask AIOps RCA (Cold)** | `run_full_rca` (`30d`, `24h`, `refresh=true`) | 1 | **339.25** | 355.11 | 6,103 | 1,526 | 0/5 cache, 5/5 ok | Parallel fan-out | Not Run (ZOHO_MCP_URL unset) | All 6 RCA analyzers in 1 turn |
-| **B5 — 6-Subtask AIOps RCA (Warm)** | `run_full_rca` (`30d`, `24h`, `refresh=false`) | 1 | **246.85** | 294.55 | 6,102 | 1,526 | 5/5 cache, 5/5 ok | Reuses TTL cache | Not Run (ZOHO_MCP_URL unset) | **1.37x** faster vs cold `s247` |
+| **B1 — Fleet Health Triage (Cold)** | `get_triage_snapshot` (`refresh=true`) | 1 | **70.96** | 155.32 | 9,473 | 2,369 | 0/5 cache, 5/5 ok | 1 | Not Run (ZOHO_MCP_URL unset) | Single parallel call + Rust percentiles |
+| **B1 — Fleet Health Triage (Warm)** | `get_triage_snapshot` (`refresh=false`) | 1 | **69.43** | 74.92 | 9,471 | 2,368 | 5/5 cache, 5/5 ok | 0 | Not Run (ZOHO_MCP_URL unset) | **1.02x** faster vs cold `s247` |
+| **B2 — Fleet List (Cold)** | `list_monitors` (`refresh=true`) | 1 | **65.10** | 76.14 | 9,705 | 2,427 | 0/5 cache, 5/5 ok | 1 | Not Run (ZOHO_MCP_URL unset) | Single REST fetch + sort/paginate |
+| **B2 — Fleet List (Warm Cache)** | `list_monitors` (`refresh=false`) | 1 | **0.43** | 0.46 | 9,704 | 2,426 | 5/5 cache, 5/5 ok | 0 | Not Run (ZOHO_MCP_URL unset) | **151.4x** faster vs cold; **100% API quota saved** |
+| **B3 — Monitor Timeline** | `get_monitor_timeline` (`24h`) | 1 | **87.39** | 141.43 | 3,831 | 958 | 5/5 cache, 5/5 ok | 4 | Not Run (ZOHO_MCP_URL unset) | Parallel `tokio::join!` across 4 endpoints |
+| **B4 — Group SLA Compliance** | `get_availability_report` (`7d`) | 1 | **85.02** | 91.75 | 268 | 67 | 0/5 cache, 5/5 ok | 1 | Not Run (ZOHO_MCP_URL unset) | Deterministic Rust `sla_breached` & margin math |
+| **B5 — 6-Subtask AIOps RCA (Cold)** | `run_full_rca` (`30d`, `24h`, `refresh=true`) | 1 | **335.14** | 366.72 | 6,103 | 1,526 | 0/5 cache, 5/5 ok | Parallel fan-out | Not Run (ZOHO_MCP_URL unset) | All 6 RCA analyzers in 1 turn |
+| **B5 — 6-Subtask AIOps RCA (Warm)** | `run_full_rca` (`30d`, `24h`, `refresh=false`) | 1 | **232.24** | 322.68 | 6,102 | 1,526 | 5/5 cache, 5/5 ok | Reuses TTL cache | Not Run (ZOHO_MCP_URL unset) | **1.44x** faster vs cold `s247` |
 
 ---
 
@@ -56,14 +56,14 @@
 
 | Benchmark | Command | `min` (ms) | `p50` (ms) | `p95` (ms) | `mean` (ms) | Peak RSS (MB) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| **1. Startup floor (--help)** | `/Users/austincelestia/.cargo/bin/s247 --help` | 2.92 | **3.20** | 3.38 | 3.17 | 7.62 |
-| **2. Mock dashboard overview** | `/Users/austincelestia/.cargo/bin/s247 dashboard overview --mock` | 3.56 | **3.89** | 4.11 | 3.88 | 9.95 |
-| **3. Mock 6-subtask full RCA** | `/Users/austincelestia/.cargo/bin/s247 rca full --mock --monitor mon-103 --days 30` | 3.52 | **3.69** | 4.39 | 3.88 | 10.84 |
-| **4a. Live dashboard overview (cold --refresh)** | `/Users/austincelestia/.cargo/bin/s247 dashboard overview --refresh` | 197.88 | **201.65** | 211.45 | 204.68 | 17.03 |
-| **4b. Live dashboard overview (warm 30s cache)** | `/Users/austincelestia/.cargo/bin/s247 dashboard overview` | 4.04 | **4.35** | 4.60 | 4.36 | 10.91 |
-| **5. Live 6-subtask full RCA (cold --refresh)** | `/Users/austincelestia/.cargo/bin/s247 rca full --monitor 77012000000004334 --days 30 --hours 24 --refresh` | 464.83 | **508.96** | 539.01 | 502.55 | 19.14 |
+| **1. Startup floor (--help)** | `/Users/austincelestia/.cargo/bin/s247 --help` | 9.12 | **9.65** | 10.81 | 9.81 | 8.06 |
+| **2. Mock dashboard overview** | `/Users/austincelestia/.cargo/bin/s247 dashboard overview --mock` | 11.77 | **12.39** | 16.73 | 13.43 | 10.19 |
+| **3. Mock 6-subtask full RCA** | `/Users/austincelestia/.cargo/bin/s247 rca full --mock --monitor mon-103 --days 30` | 7.50 | **8.28** | 9.06 | 8.30 | 11.06 |
+| **4a. Live dashboard overview (cold --refresh)** | `/Users/austincelestia/.cargo/bin/s247 dashboard overview --refresh` | 189.36 | **201.84** | 209.57 | 200.86 | 17.33 |
+| **4b. Live dashboard overview (warm 30s cache)** | `/Users/austincelestia/.cargo/bin/s247 dashboard overview` | 7.18 | **7.47** | 7.89 | 7.57 | 11.06 |
+| **5. Live 6-subtask full RCA (cold --refresh)** | `/Users/austincelestia/.cargo/bin/s247 rca full --monitor 77012000000004334 --days 30 --hours 24 --refresh` | 437.89 | **465.13** | 507.89 | 473.76 | 19.31 |
 | **6a. Sequential curl REST baseline** | `/current_status` + `/monitors` + `/monitor_groups` | — | — | — | — | Skipped — credentials sealed in macOS Keychain; see 6b |
-| **6b. Sequential 3-command live CLI baseline (monitors list + monitors groups + events list)** | `monitors list` + `monitors groups` + `events list` (`--refresh`) | 612.08 | **635.57** | 673.66 | 644.01 | — |
+| **6b. Sequential 3-command live CLI baseline (monitors list + monitors groups + events list)** | `monitors list` + `monitors groups` + `events list` (`--refresh`) | 559.82 | **565.09** | 571.97 | 566.10 | — |
 
 ---
 

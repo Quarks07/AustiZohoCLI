@@ -1,20 +1,40 @@
 use clap::Parser;
 use tracing_subscriber::EnvFilter;
 
+use s247::api::AccountAlert;
 use s247::cli;
-use s247::cli::args::Cli;
+use s247::cli::args::{Cli, OutputFormat};
 use s247::error::AppError;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     let parsed = Cli::parse();
     init_tracing(parsed.verbose);
+    let output_format = parsed.format;
 
     if let Err(err) = cli::dispatch(parsed).await {
         if matches!(&err, AppError::Io(io_err) if io_err.kind() == std::io::ErrorKind::BrokenPipe) {
             std::process::exit(0);
         }
         eprintln!("Error: {err}");
+        if let Some(alert) = AccountAlert::from_app_error(&err, "cli", "request")
+            && matches!(
+                alert.alert_code.as_str(),
+                "SCOPE_MISSING"
+                    | "INTERNAL_API_RESTRICTED"
+                    | "PORTAL_TYPE_UNSUPPORTED"
+                    | "PLAN_OR_LICENSE_REQUIRED"
+                    | "RATE_LIMITED"
+            )
+        {
+            if output_format == OutputFormat::Json {
+                if let Ok(json_str) = serde_json::to_string(&alert) {
+                    eprintln!("{json_str}");
+                }
+            } else {
+                eprintln!("\n{}", alert.render_terminal_panel());
+            }
+        }
         std::process::exit(1);
     }
 }
