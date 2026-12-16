@@ -346,10 +346,21 @@ def run_mcp(bin_path: str, env: Dict[str, str]) -> Dict[str, bytes]:
     return results
 
 
+def stage_binary(bin_path: str, tmp: Path) -> str:
+    """clap prints argv[0]'s file name in usage/help text, so every binary under test runs
+    from a private copy named exactly like the shipped one (`s247` / `s247.exe`)."""
+    staged_dir = tmp / "bin"
+    staged_dir.mkdir(parents=True, exist_ok=True)
+    staged = staged_dir / ("s247.exe" if os.name == "nt" else "s247")
+    shutil.copy2(bin_path, staged)
+    return str(staged)
+
+
 def collect(bin_path: str) -> Dict[str, bytes]:
     out: Dict[str, bytes] = {}
     with tempfile.TemporaryDirectory(prefix="s247-contract-") as td:
         tmp = Path(td)
+        bin_path = stage_binary(bin_path, tmp)
         for name, argv, use_tty in cli_cases():
             # fresh HOME per case so no case sees another case's disk cache
             case_tmp = tmp / name.replace("/", "__")
@@ -471,8 +482,10 @@ def peak_rss_kb(bin_path: str, argv: List[str], env: Dict[str, str], stdin: byte
 def cmd_bench(bin_path: str, runs: int, json_out: Optional[str]) -> int:
     mcp_payload = ("\n".join(json.dumps(m) for m in mcp_messages()) + "\n").encode()
     results = []
+    size = os.path.getsize(bin_path)
     with tempfile.TemporaryDirectory(prefix="s247-bench-") as td:
         env = private_env(Path(td))
+        bin_path = stage_binary(bin_path, Path(td))
         print(f"{'case':34} {'p50 ms':>9} {'min ms':>9} {'p95 ms':>9} {'maxRSS KB':>10}")
         for name, argv, kind in BENCH_CASES:
             stdin = mcp_payload if kind == "mcp" else b""
@@ -486,7 +499,6 @@ def cmd_bench(bin_path: str, runs: int, json_out: Optional[str]) -> int:
                    "p95_ms": round(p95, 3), "max_rss_kb": max(rss), "median_rss_kb": int(statistics.median(rss))}
             results.append(row)
             print(f"{name:34} {row['p50_ms']:9.3f} {row['min_ms']:9.3f} {row['p95_ms']:9.3f} {row['max_rss_kb']:10d}")
-    size = os.path.getsize(bin_path)
     print(f"binary_bytes {size}")
     if json_out:
         Path(json_out).write_text(json.dumps({"binary_bytes": size, "runs": runs, "cases": results}, indent=2) + "\n")
