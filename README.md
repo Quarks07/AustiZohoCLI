@@ -42,14 +42,31 @@ Both modes share a single typed Rust core (`src/api/` and `src/auth/`), so live 
 Requires Rust **1.88+**.
 
 ```bash
-# Build the optimized release binary
-RUSTFLAGS="-C target-cpu=native" cargo build --release
+# Build the optimized release binary (opt-level="s", fat LTO, mimalloc, RELR on Linux GNU)
+cargo build --release
 
-# Or install `s247` globally onto your PATH (~/.cargo/bin/s247)
+# Or build with 3-step LLVM PGO (optional: pass --install to install to PATH)
+./scripts/build_pgo.sh
+
+# Or install directly onto your PATH (~/.cargo/bin/s247)
 RUSTFLAGS="-C target-cpu=native" cargo install --path . --force
 ```
 
 The compiled release binary is written to `./target/release/s247`.
+
+---
+
+## Performance & Memory Optimizations
+
+`s247` is tuned for minimal memory footprint and high throughput while keeping all CLI and MCP outputs byte-identical:
+
+- **Binary & allocator floor:** `opt-level = "s"`, `fat` LTO, `rustls` with `ring` (replacing `aws-lc-rs`), trimmed crate default features, Linux GNU RELR relocations, `mimalloc` `no_thp` with low-arena settings, lazy tracing `EnvFilter`, and `ManuallyDrop` teardown skip on one-shot CLI commands.
+- **Static catalog & single-pass parsing:** `build.rs` compiles `assets/api_catalog.json.gz` into `&'static` tables (`0` runtime gzip/JSON decode); `parse_envelope` unwraps success payloads in one pass; `RawMonitorConfig` deserializes directly without serde `Content` buffering; `RawCurrentStatusMonitor.extra` discards unread fields via `IgnoredFields`.
+- **Shared caches & linear hot paths:** `Arc`-shared TTL caches, `Weak`-keyed enriched fleet memoization, single-pass group/event indexes, allocation-free case-insensitive comparisons/search scoring, `select_nth_unstable_by` top-k window selection, and cached MCP tool/prompt lists.
+
+Measured on Linux x86_64 against upstream `6450e4a` (956/956 output-contract artifacts byte-identical): binary size `17.94 MB -> 10.82 MB` (`-39.7%`), peak RSS `-50%` to `-72%` on small commands, and at 20,000 monitors `mcp_30_calls` improves **13.2x** (`5,592.7 -> 424.2 ms`) with **-78.7% peak RSS** (`606 MB -> 129 MB`).
+
+See [AGENTS.md](AGENTS.md), [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md), and [BENCHMARK_REPORT.md](BENCHMARK_REPORT.md) for the full optimization inventory, invariants, and benchmark tables.
 
 ---
 
@@ -256,4 +273,7 @@ cargo test
 
 # Binary size, RSS memory, startup & CLI latency benchmark
 ./scripts/benchmark_cli.sh --runs 5
+
+# Byte-exact output contract & offline resource benchmark
+python3 scripts/output_contract.py bench target/release/s247 --runs 30
 ```

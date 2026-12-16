@@ -102,28 +102,70 @@ ZOHO_MCP_URL="https://<zoho-mcp-host>/<redacted>" ./scripts/benchmark_mcp.py --r
 
 ---
 
-## Ultra memory pass (Stream A, Linux x86_64)
+## Memory and performance optimization pass (Linux x86_64)
 
-Measured on Linux x86_64 (`quarks-nas`, 8 cores, load average ~4.5 during final run) with `python3 scripts/output_contract.py bench <bin> --runs 30`. Raw results: [benchmarks/perf_ultra.json](benchmarks/perf_ultra.json) (baseline: master `6450e4a`, `.hymenter/perf/baseline-bench.json`). All 866 output-contract artifacts remained byte-identical (`PASS: 866/866 artifacts byte-identical`).
+Measured on Linux x86_64 (`quarks-nas`) against the upstream `6450e4a` release baseline with `python3 scripts/output_contract.py bench <bin> --runs 30`, with both binaries staged on the same ext4 filesystem to eliminate tmpfs/ext4 page-folio skew. Raw JSON results: [benchmarks/perf_baseline_linux.json](benchmarks/perf_baseline_linux.json) and [benchmarks/perf_final_linux.json](benchmarks/perf_final_linux.json). All 956 CLI, TTY, error, catalog, and MCP output-contract artifacts matched byte for byte (`PASS: 956/956 artifacts byte-identical`).
 
-Changes in this pass: dropped `axum` from runtime (replaced OAuth loopback callback with minimal `tokio` HTTP/1.1 handler), switched `rustls` crypto provider from `aws-lc-rs` to `ring` (`reqwest` `rustls-no-provider`), skipped `EnvFilter` directive parsing when `RUST_LOG` is unset, trimmed unused `rmcp` and `tracing` default features, enabled `mimalloc` `no_thp` plus `mi_option_set` low-footprint settings (`arena_eager_commit=0`, `purge_delay=0`, `arena_reserve=16 MiB`, `allow_thp=0`), switched `[profile.release]` to `opt-level = "s"`, added Linux-GNU-only RELR linking (`-Wl,-z,pack-relative-relocs` in `.cargo/config.toml`), and built the final binary via `./scripts/build_pgo.sh` (3-step LLVM PGO + `-C target-cpu=native` + RELR).
+### Implemented optimizations
 
-- **Binary size (Linux x86_64, stripped):** `17,938,952` bytes -> **`10,119,120` bytes** (`-43.6%`) with `./scripts/build_pgo.sh` (plain `cargo build --release` without PGO is **`9,605,008` bytes**, `-46.5%`).
+See [AGENTS.md](AGENTS.md) for the complete file-by-file map and parity invariants.
+
+- **Build profile, TLS, and dependencies:** `[profile.release]` uses `opt-level = "s"`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, and `strip = true`. Linux GNU builds enable RELR relocations (`-Wl,-z,pack-relative-relocs` in [.cargo/config.toml](.cargo/config.toml)). `reqwest` uses `rustls` with `ring` instead of `aws-lc-rs`, unused `rmcp`/`tracing`/`mimalloc` default features are trimmed, and [scripts/build_pgo.sh](scripts/build_pgo.sh) runs a portable 3-step LLVM PGO build. (`axum` stays in runtime for exact OAuth loopback callback behavior.)
+- **Allocator and startup path:** `mimalloc` builds with `no_thp`, and `configure_allocator()` in [src/main.rs](src/main.rs) calls `mi_option_set` before spawning threads (`arena_eager_commit=0`, `purge_delay=0`, `arena_reserve=16 MiB`, `allow_thp=0`). `init_tracing()` skips `EnvFilter` directive parsing when `RUST_LOG` is unset. One-shot CLI commands keep `Site24x7Service` in `ManuallyDrop` ([src/cli/mod.rs](src/cli/mod.rs)) to skip exit teardown.
+- **Compile-time static API catalog:** [build.rs](build.rs) decodes `assets/api_catalog.json.gz` at compile time into `&'static` `CatalogOperation` and sorted `CatalogDomains` slices in [src/catalog/mod.rs](src/catalog/mod.rs), removing runtime gzip/JSON parsing and per-row catalog string clones (`OpsSummaryRowRef` in [src/cli/ops_format.rs](src/cli/ops_format.rs)).
+- **Single-pass parsing and reduced model heap:** `parse_envelope()` ([src/api/client.rs](src/api/client.rs)) decodes `data` in one pass on `code == 0` with an exact two-pass fallback for errors/nulls. `RawMonitorConfig` ([src/api/models.rs](src/api/models.rs)) uses a hand-written `Deserialize` avoiding serde `Content` buffering, and `RawCurrentStatusMonitor.extra` uses `IgnoredFields` instead of storing unused maps.
+- **Shared caches, memoization, and linear indexing:** `ServiceTtlCache`, `get_monitors_metadata_shared()`, `MonitorsMemo`, and `FlattenMemo` ([src/api/endpoints.rs](src/api/endpoints.rs), [src/api/client.rs](src/api/client.rs)) share fleet payloads via `Arc`/`Weak` instead of deep-copying. `build_monitor_groups_from_flat()`, `list_events()`, and [src/api/rca.rs](src/api/rca.rs) replace quadratic group/event scans and fleet clones with single-pass indexes and borrowed slices.
+- **Allocation-free sorting, search, top-k, and MCP hot paths:** [src/api/query.rs](src/api/query.rs) compares and scores ASCII case-insensitively without allocating temporary strings and uses `top_k_monitors()` (`select_nth_unstable_by` + exact tie-breaking) for paginated windows and `slowest_monitors`. [src/mcp/server.rs](src/mcp/server.rs) caches `Tool` and `Prompt` schemas at startup, paginates `list_monitors` via `query_monitors_window`, and serializes `discover_site24x7_apis` straight from typed structs.
+- **Cross-platform portability:** [src/daemon/mod.rs](src/daemon/mod.rs) gates Unix-socket daemon internals behind `#[cfg(unix)]` so Windows builds and tests pass cleanly.
+
+- **Binary size (Linux x86_64, stripped PGO + `opt-level = "s"` + RELR):** `17,938,952` bytes -> **`10,819,024` bytes** (`-39.7%`).
+
+### Small offline and mock suite (30 runs per case)
 
 | Case | Baseline p50 (ms) | Final p50 (ms) | Delta | Baseline max RSS (KB) | Final max RSS (KB) | Delta |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `help` | 2.135 | 1.870 | -12.4% | 12,580 | 5,900 | -53.1% |
-| `version` | 2.120 | 1.723 | -18.7% | 12,328 | 5,436 | -55.9% |
-| `dashboard_overview_mock` | 2.655 | 2.166 | -18.4% | 17,516 | 6,272 | -64.2% |
-| `dashboard_overview_mock_json` | 2.756 | 2.132 | -22.6% | 17,404 | 6,140 | -64.7% |
-| `monitors_list_mock_json` | 2.760 | 2.783 | +0.8% | 19,252 | 6,196 | -67.8% |
-| `events_list_mock` | 2.707 | 2.299 | -15.1% | 19,128 | 6,652 | -65.2% |
-| `rca_full_mock` | 2.904 | 2.749 | -5.3% | 18,124 | 7,136 | -60.6% |
-| `security_posture_mock_json` | 2.337 | 2.089 | -10.6% | 16,764 | 6,368 | -62.0% |
-| `ops_domains` | 5.275 | 4.089 | -22.5% | 22,728 | 6,620 | -70.9% |
-| `ops_search` | 5.139 | 4.024 | -21.7% | 22,752 | 6,916 | -69.6% |
-| `ops_describe` | 4.806 | 3.718 | -22.6% | 22,728 | 7,176 | -68.4% |
-| `ops_list_all_json` | 4.746 | 4.306 | -9.3% | 20,860 | 6,840 | -67.2% |
-| `mcp_session_mock` | 12.460 | 11.233 | -9.8% | 31,880 | 11,940 | -62.5% |
+| `help` | 2.522 | 2.618 | +3.8% | 11,820 | 5,824 | -50.7% |
+| `version` | 2.518 | 2.278 | -9.5% | 11,564 | 5,440 | -53.0% |
+| `dashboard_overview_mock` | 3.079 | 2.796 | -9.2% | 15,972 | 6,276 | -60.7% |
+| `dashboard_overview_mock_json` | 3.049 | 2.738 | -10.2% | 15,828 | 6,272 | -60.4% |
+| `monitors_list_mock_json` | 3.046 | 2.854 | -6.3% | 17,896 | 6,292 | -64.8% |
+| `events_list_mock` | 2.880 | 2.914 | +1.2% | 17,632 | 6,776 | -61.6% |
+| `rca_full_mock` | 3.099 | 3.217 | +3.8% | 16,860 | 7,348 | -56.4% |
+| `security_posture_mock_json` | 2.751 | 2.553 | -7.2% | 15,088 | 6,580 | -56.4% |
+| `ops_domains` | 5.451 | 2.686 | -50.7% | 21,516 | 6,376 | -70.4% |
+| `ops_search` | 6.720 | 2.771 | -58.8% | 21,512 | 5,936 | -72.4% |
+| `ops_describe` | 5.008 | 2.479 | -50.5% | 21,384 | 6,124 | -71.4% |
+| `ops_list_all_json` | 5.341 | 2.481 | -53.5% | 19,468 | 5,816 | -70.1% |
+| `mcp_session_mock` | 17.871 | 11.917 | -33.3% | 30,744 | 11,156 | -63.7% |
 
-*Note: Table 1–4 above remain the original macOS arm64 live/mock measurements. In a back-to-back run against `.hymenter/perf/baseline-s247` in the same load window, `monitors_list_mock_json` p50 improved from `3.073` ms to `2.783` ms (`-9.4%`).*
+### Large-fleet scale suite (`--features bench-fixtures`, 5 runs per case, byte-identical output)
+
+Measured with generated offline fleet payloads (`5,000` and `20,000` monitors) comparing baseline `6450e4a` against the PGO release build. Every case produced identical stdout/stderr (`same-output: yes`).
+
+#### 5,000 monitors (`n5000`)
+
+| Case | Baseline (ms) | Final (ms) | Speedup | Baseline max RSS (KB) | Final max RSS (KB) | RSS Delta |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `monitors_list_json` | 53.0 | 26.9 | 1.97x | 54,424 | 25,784 | -52.6% |
+| `monitors_list_all_csv` | 80.4 | 34.7 | 2.32x | 54,460 | 27,916 | -48.7% |
+| `dashboard_overview` | 59.7 | 27.8 | 2.15x | 55,368 | 25,840 | -53.3% |
+| `dashboard_by_group_json` | 56.7 | 24.9 | 2.28x | 56,744 | 25,896 | -54.4% |
+| `monitors_groups_json` | 24.0 | 14.6 | 1.64x | 39,848 | 15,184 | -61.9% |
+| `events_alarms_json` | 23.1 | 13.7 | 1.69x | 42,012 | 14,360 | -65.8% |
+| `rca_full` | 137.6 | 37.3 | 3.69x | 92,836 | 37,840 | -59.2% |
+| `mcp_30_calls` | 886.5 | 95.1 | **9.32x** | 179,868 | 39,784 | **-77.9%** |
+
+#### 20,000 monitors (`n20000`)
+
+| Case | Baseline (ms) | Final (ms) | Speedup | Baseline max RSS (KB) | Final max RSS (KB) | RSS Delta |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `monitors_list_json` | 181.4 | 99.7 | 1.82x | 153,648 | 83,640 | -45.6% |
+| `monitors_list_all_csv` | 222.6 | 134.2 | 1.66x | 153,768 | 90,288 | -41.3% |
+| `dashboard_overview` | 191.6 | 114.2 | 1.68x | 153,656 | 83,628 | -45.6% |
+| `dashboard_by_group_json` | 169.3 | 99.0 | 1.71x | 153,004 | 83,936 | -45.1% |
+| `monitors_groups_json` | 200.9 | 51.0 | 3.94x | 80,936 | 39,404 | -51.3% |
+| `events_alarms_json` | 66.6 | 52.6 | 1.27x | 74,260 | 37,112 | -50.0% |
+| `rca_full` | 635.3 | 151.3 | 4.20x | 259,008 | 129,728 | -49.9% |
+| `mcp_30_calls` | 5,592.7 | 424.2 | **13.18x** | 606,300 | 129,000 | **-78.7%** |
+
+*Note: Table 1–4 above remain the original macOS arm64 live/mock measurements from upstream `6450e4a`. Cross-platform builds on Windows are supported by the `#[cfg(unix)]` daemon gating in [src/daemon/mod.rs](src/daemon/mod.rs).*

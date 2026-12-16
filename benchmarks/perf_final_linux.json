@@ -1,0 +1,110 @@
+{
+  "binary_bytes": 10819024,
+  "runs": 30,
+  "cases": [
+    {
+      "case": "help",
+      "p50_ms": 2.618,
+      "min_ms": 2.484,
+      "p95_ms": 2.794,
+      "max_rss_kb": 5824,
+      "median_rss_kb": 5728
+    },
+    {
+      "case": "version",
+      "p50_ms": 2.278,
+      "min_ms": 2.198,
+      "p95_ms": 2.401,
+      "max_rss_kb": 5440,
+      "median_rss_kb": 5134
+    },
+    {
+      "case": "dashboard_overview_mock",
+      "p50_ms": 2.796,
+      "min_ms": 2.738,
+      "p95_ms": 2.91,
+      "max_rss_kb": 6276,
+      "median_rss_kb": 6152
+    },
+    {
+      "case": "dashboard_overview_mock_json",
+      "p50_ms": 2.738,
+      "min_ms": 2.65,
+      "p95_ms": 2.937,
+      "max_rss_kb": 6272,
+      "median_rss_kb": 6060
+    },
+    {
+      "case": "monitors_list_mock_json",
+      "p50_ms": 2.854,
+      "min_ms": 2.777,
+      "p95_ms": 2.965,
+      "max_rss_kb": 6292,
+      "median_rss_kb": 6156
+    },
+    {
+      "case": "events_list_mock",
+      "p50_ms": 2.914,
+      "min_ms": 2.832,
+      "p95_ms": 3.084,
+      "max_rss_kb": 6776,
+      "median_rss_kb": 6572
+    },
+    {
+      "case": "rca_full_mock",
+      "p50_ms": 3.217,
+      "min_ms": 3.054,
+      "p95_ms": 3.313,
+      "max_rss_kb": 7348,
+      "median_rss_kb": 7208
+    },
+    {
+      "case": "security_posture_mock_json",
+      "p50_ms": 2.553,
+      "min_ms": 2.46,
+      "p95_ms": 2.688,
+      "max_rss_kb": 6580,
+      "median_rss_kb": 6154
+    },
+    {
+      "case": "ops_domains",
+      "p50_ms": 2.686,
+      "min_ms": 2.463,
+      "p95_ms": 2.813,
+      "max_rss_kb": 6376,
+      "median_rss_kb": 6128
+    },
+    {
+      "case": "ops_search",
+      "p50_ms": 2.771,
+      "min_ms": 2.723,
+      "p95_ms": 2.876,
+      "max_rss_kb": 5936,
+      "median_rss_kb": 5780
+    },
+    {
+      "case": "ops_describe",
+      "p50_ms": 2.479,
+      "min_ms": 2.423,
+      "p95_ms": 2.552,
+      "max_rss_kb": 6124,
+      "median_rss_kb": 5992
+    },
+    {
+      "case": "ops_list_all_json",
+      "p50_ms": 2.481,
+      "min_ms": 2.228,
+      "p95_ms": 3.251,
+      "max_rss_kb": 5816,
+      "median_rss_kb": 5754
+    },
+    {
+      "case": "mcp_session_mock",
+      "p50_ms": 11.917,
+      "min_ms": 10.176,
+      "p95_ms": 14.879,
+      "max_rss_kb": 11156,
+      "median_rss_kb": 11004
+    }
+  ]
+}
